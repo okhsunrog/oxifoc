@@ -150,6 +150,12 @@ fn oxifoc(catalog: &mut Catalog, raw_blocks: Option<&RawBlocks>) {
         derate_brake_pct: 100,
         fault_generation: 3,
         derate_regen_pct: 100,
+        velocity: oxifoc_core::units::erad_per_s(-1234.5),
+        iq: oxifoc_core::units::amps(-18.25),
+        stop: oxifoc_core::types::StopInfo {
+            cause: oxifoc_core::types::StopCause::Fault(FaultCategory::OverTemp),
+            unsolicited: 3,
+        },
         ..SlowTelemetry::default()
     };
     catalog.endpoint::<SlowTelemetryEndpoint>(

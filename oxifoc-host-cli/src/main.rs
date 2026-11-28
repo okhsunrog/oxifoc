@@ -769,7 +769,8 @@ fn main() -> Result<()> {
                 json,
                 serde_json::to_value(slow)?,
                 format!(
-                    "state={:?} mode={:?} source={:?} vbus={:.2}V fet={:.1}°C motor={} faults={}",
+                    "state={:?} mode={:?} source={:?} vbus={:.2}V fet={:.1}°C motor={} faults={}\n\
+                     speed={:.1} erad/s iq={:.2} A failsafe={:?} last_stop={:?} unsolicited_stops={}",
                     slow.motor_state,
                     slow.control_mode,
                     slow.phase_source,
@@ -777,6 +778,11 @@ fn main() -> Result<()> {
                     f32::from(slow.fet_temp_c_x10) / 10.0,
                     motor_temperature_text(slow.motor_temp_c_x10),
                     slow.fault_count,
+                    slow.velocity.value,
+                    slow.iq.value,
+                    slow.failsafe,
+                    slow.stop.cause,
+                    slow.stop.unsolicited,
                 ),
             );
         }

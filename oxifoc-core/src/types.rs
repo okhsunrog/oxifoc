@@ -554,6 +554,65 @@ pub struct SlowTelemetry {
     /// windings (dissipative braking) or, with that off, cut from the
     /// brake torque
     pub derate_regen_pct: u8,
+    /// Speed of the active angle source, electrical (signed).
+    pub velocity: ElectricalAngularVelocity,
+    /// Measured q-axis current of the last control cycle.
+    pub iq: ElectricCurrent,
+    /// Why the motor last stopped, and how many stops nobody asked for.
+    pub stop: StopInfo,
+    pub failsafe: FailsafeState,
+}
+
+/// What ended the last run (one cause per run: the first stop after a drive
+/// mode was applied).
+// postcard encodes the variant index — append only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum StopCause {
+    /// No run has ended since boot.
+    #[default]
+    None,
+    /// A host or the remote asked for Stopped, Coast or Brake.
+    Commanded,
+    EmergencyStop,
+    /// The command stream went stale while the motor ran.
+    Deadman,
+    /// The host link dropped while the motor ran.
+    LinkLost,
+    /// A stopping or Kill fault (the most severe one active).
+    Fault(FaultCategory),
+    /// The control step failed.
+    StepError(StepErrorKind),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum StepErrorKind {
+    NotCalibrated,
+    Overcurrent,
+    SourceLimit,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct StopInfo {
+    pub cause: StopCause,
+    /// Runs since boot that ended without being asked to (not Commanded or
+    /// EmergencyStop).
+    pub unsolicited: u16,
+}
+
+/// Where the failsafe stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum FailsafeState {
+    #[default]
+    Idle,
+    /// The stop sequence is carrying the motor.
+    Stopping,
+    /// The failsafe stopped the motor; a safe mode (Stopped, Coast, Brake)
+    /// must acknowledge it before a drive mode is accepted.
+    Latched,
 }
 
 // TODO: EnergyTelemetry — add when energy tracking is implemented
@@ -668,6 +727,8 @@ pub struct TelemetryConfigAck {
 /// and reports that link and its radio heap in `req/bridge_diag`.
 /// `MotorCommandOutcome::RejectedSafety` carries a `SafetyReason` naming the
 /// gate that refused the command.
+/// `SlowTelemetry` gains `velocity`, `iq`, `stop` (`StopInfo`: the cause of
+/// the last run's end and a count of unrequested stops) and `failsafe`.
 pub const ICD_PROTO_VERSION: u16 = 24;
 
 /// Current feedback and host enrichment use all three measured shunts.

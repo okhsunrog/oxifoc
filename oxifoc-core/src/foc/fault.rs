@@ -584,6 +584,20 @@ impl<F: PlatformFault> FaultRegistry<F> {
         self.summary.load(core::sync::atomic::Ordering::Relaxed) & (1 << (category as u32)) != 0
     }
 
+    /// The category of the most severe active fault (the earliest raised on
+    /// a tie), `FaultCategory::None` when none is active.
+    pub fn worst_category(&self) -> FaultCategory {
+        self.faults.lock(|cell| {
+            cell.borrow()
+                .iter()
+                .fold(None::<&F>, |worst, f| match worst {
+                    Some(w) if w.severity() >= f.severity() => Some(w),
+                    _ => Some(f),
+                })
+                .map_or(FaultCategory::None, PlatformFault::category)
+        })
+    }
+
     /// Get a fault by category
     pub fn get_by_category(&self, category: FaultCategory) -> Option<F> {
         self.faults.lock(|cell| {

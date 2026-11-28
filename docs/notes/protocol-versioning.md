@@ -158,6 +158,13 @@ speed without a calibrated current sensor, the failsafe re-arm latch, no
 link, an affirmation while stopped, a phase-source change while not idle).
 The controller no longer logs these rejections.
 
+`SlowTelemetry` appends the active source's electrical speed, the measured
+q current, `stop` and `failsafe`. `stop.cause` says what ended the last run
+(commanded, emergency stop, deadman, link loss, the most severe fault, a
+step error); `stop.unsolicited` counts runs since boot that ended without
+being asked to. `failsafe` is `Idle`, `Stopping` while the stop sequence
+carries the motor, or `Latched` until a safe mode acknowledges it.
+
 
 The host validates, in order:
 

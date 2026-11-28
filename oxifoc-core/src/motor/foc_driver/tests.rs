@@ -4445,6 +4445,95 @@ mod severity_gate {
         );
     }
 
+    /// The first stop after a drive mode records why; a cause that repeats
+    /// every cycle counts once, and only unrequested stops are counted.
+    #[cfg(feature = "storage")]
+    #[test]
+    fn the_first_stop_of_a_run_records_its_cause() {
+        use crate::foc::fault::StandardFault;
+        use crate::state::MOTOR_COMMAND_DONE;
+        use crate::types::{MotorCommand, MotorRequest, StopCause, StopInfo};
+        let _serial = cmd_channel_lock();
+        let state = CriticalSectionMutex::new(RefCell::new(MotorControlState::new()));
+        critical_section::with(|cs| state.borrow(cs).borrow_mut().set_link_active());
+        let registry = FaultRegistry::<StandardFault>::new();
+        let mut driver = FocDriver::new(
+            FocController::<SvpwmModulator>::new(volts(24.0)),
+            GatedPwm {
+                enabled: false,
+                applied: [0; 3],
+            },
+            MockCurrentSensor {
+                currents: (0.0, 0.0, 0.0),
+            },
+            PhaseManager::sensorless(),
+            seconds(0.00005),
+        );
+        let mut seq = 0;
+        let mut send = |driver: &mut _, command| {
+            seq += 1;
+            MOTOR_COMMAND_DONE.reset();
+            CMD_CHANNEL
+                .try_send(DriverCommand::Motor(MotorRequest {
+                    source_session: 9,
+                    seq,
+                    command,
+                }))
+                .unwrap();
+            process_commands(&state, driver, &registry);
+            MOTOR_COMMAND_DONE.try_take().unwrap().2
+        };
+        let stop = || critical_section::with(|cs| state.borrow(cs).borrow().stop.info());
+        let drive = ControlMode::CurrentControl {
+            iq_target: amps(0.1),
+            id_target: amps(0.0),
+        };
+
+        assert_eq!(stop(), StopInfo::default());
+        let first = send(&mut driver, MotorCommand::SetMode(drive));
+        assert!(first.is_success(), "{first:?}");
+        assert!(send(&mut driver, MotorCommand::SetMode(ControlMode::Stopped)).is_success());
+        assert_eq!(stop().cause, StopCause::Commanded);
+        // A second stop while already stopped changes nothing.
+        let _ = send(&mut driver, MotorCommand::SetMode(ControlMode::Coast));
+        assert_eq!(
+            stop(),
+            StopInfo {
+                cause: StopCause::Commanded,
+                unsolicited: 0
+            }
+        );
+
+        let outcome = send(&mut driver, MotorCommand::SetMode(drive));
+        assert!(outcome.is_success(), "{outcome:?}");
+        let _ = send(&mut driver, MotorCommand::EmergencyStop);
+        assert_eq!(stop().cause, StopCause::EmergencyStop);
+        // The re-arm acknowledgement is a safe mode, not a new stop.
+        assert!(send(&mut driver, MotorCommand::SetMode(ControlMode::Stopped)).is_success());
+        assert_eq!(stop().cause, StopCause::EmergencyStop);
+
+        let outcome = send(&mut driver, MotorCommand::SetMode(drive));
+        assert!(outcome.is_success(), "{outcome:?}");
+        registry.set(StandardFault::OverTemp);
+        for cycle in 0..3 {
+            let _ = run_foc_cycle(
+                &state,
+                &registry,
+                &mut driver,
+                volts(24.0),
+                cycle * 50,
+                &BOARD,
+            );
+        }
+        assert_eq!(
+            stop(),
+            StopInfo {
+                cause: StopCause::Fault(FaultCategory::OverTemp),
+                unsolicited: 1
+            }
+        );
+    }
+
     /// A refused command names the gate that refused it.
     #[cfg(feature = "storage")]
     #[test]

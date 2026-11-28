@@ -1215,8 +1215,16 @@ pub async fn slow_telemetry_server<NS, F, const N: usize>(
 
                 let fault_count = fault_registry.count() as u8;
                 let fault_generation = fault_registry.generation();
-                let derating =
-                    critical_section::with(|cs| state_mutex.borrow(cs).borrow().derating);
+                let (derating, velocity, iq, stop, failsafe) = critical_section::with(|cs| {
+                    let state = state_mutex.borrow(cs).borrow();
+                    (
+                        state.derating,
+                        state.last_foc.velocity,
+                        state.last_foc.iq,
+                        state.stop.info(),
+                        state.failsafe,
+                    )
+                });
 
                 async move {
                     SlowTelemetry {
@@ -1233,6 +1241,10 @@ pub async fn slow_telemetry_server<NS, F, const N: usize>(
                         derate_brake_pct: (derating.brake * 100.0) as u8,
                         fault_generation,
                         derate_regen_pct: (derating.regen * 100.0) as u8,
+                        velocity,
+                        iq,
+                        stop,
+                        failsafe,
                     }
                 }
             })

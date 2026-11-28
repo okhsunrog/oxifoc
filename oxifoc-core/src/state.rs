@@ -51,8 +51,8 @@ use crate::storage::{
 #[cfg(all(feature = "delivery", feature = "detection", feature = "storage"))]
 use crate::timer::Timer;
 use crate::types::{
-    DriveOwnership, DriveSessionId, MotorCommand, MotorCommandOutcome, MotorRequest, MotorState,
-    SafetyReason,
+    DriveOwnership, DriveSessionId, FailsafeState, MotorCommand, MotorCommandOutcome, MotorRequest,
+    MotorState, SafetyReason, StepErrorKind, StopCause, StopInfo,
 };
 #[cfg(feature = "detection")]
 use crate::units::{ConstZero, ElectricalAngularVelocity};
@@ -595,6 +595,10 @@ pub struct MotorControlState {
     /// Live derating scales (mirrored from the driver each cycle so the
     /// slow-telemetry server can report them without touching the driver)
     pub derating: DeratingScales,
+    /// Why the last run ended (see [`StopRecord`]).
+    pub stop: StopRecord,
+    /// Mirrored from the driver each cycle, beside `derating`.
+    pub failsafe: FailsafeState,
     /// ISR-owned maintenance operation. Configuration/flash and motor starts
     /// use this to avoid racing an energised calibration topology.
     pub driver_operation: DriverOperation,
@@ -631,6 +635,8 @@ impl MotorControlState {
             motor_pole_pairs: 0,
             motor_model_generation: 0,
             derating: DeratingScales::IDENTITY,
+            stop: StopRecord::new(),
+            failsafe: FailsafeState::Idle,
             driver_operation: DriverOperation::Idle,
             drive_ownership: DriveOwnership::new(),
             #[cfg(feature = "detection")]
@@ -873,6 +879,53 @@ fn apply_phase_source<P: PhasePwm, C: CurrentSensor, Ph: PhaseProvider, S: SinCo
     })
 }
 
+/// Why the last run ended. A drive mode arms it; the first stop after that
+/// records its cause and disarms it, so a condition that repeats every
+/// cycle (a failing step) counts once.
+#[derive(Clone, Copy, Debug)]
+pub struct StopRecord {
+    info: StopInfo,
+    armed: bool,
+}
+
+impl StopRecord {
+    const fn new() -> Self {
+        Self {
+            info: StopInfo {
+                cause: StopCause::None,
+                unsolicited: 0,
+            },
+            armed: false,
+        }
+    }
+
+    fn arm(&mut self) {
+        self.armed = true;
+    }
+
+    fn record(&mut self, cause: StopCause) {
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        self.info.cause = cause;
+        if !matches!(cause, StopCause::Commanded | StopCause::EmergencyStop) {
+            self.info.unsolicited = self.info.unsolicited.saturating_add(1);
+        }
+    }
+
+    pub fn info(&self) -> StopInfo {
+        self.info
+    }
+}
+
+/// Record a stop from outside the state lock (fault and link paths of the
+/// ISR; out of line, not `#[cold]`, see `isr_log::raise`).
+#[inline(never)]
+fn record_stop(state: &CriticalSectionMutex<RefCell<MotorControlState>>, cause: StopCause) {
+    critical_section::with(|cs| state.borrow(cs).borrow_mut().stop.record(cause));
+}
+
 // The reasons for the gates that test several conditions at once, worked
 // out only on the rejection path. Out of line so the gates keep their shape
 // in the command path, and not `#[cold]` (see `isr_log::raise`).
@@ -1085,7 +1138,9 @@ where
                     foc.end_commissioning();
                     foc.emergency_stop();
                     critical_section::with(|cs| {
-                        state_mutex.borrow(cs).borrow_mut().set_stopped();
+                        let mut state = state_mutex.borrow(cs).borrow_mut();
+                        state.set_stopped();
+                        state.stop.record(StopCause::EmergencyStop);
                     });
                     publish_current_offset_outcome(state_mutex, foc);
                     signal_motor_completion(request, MotorCommandOutcome::Applied);
@@ -1320,6 +1375,7 @@ where
                     // driver mode was Stopped. Keep flash/config gates busy
                     // for the entire ramp and its parking-brake terminal.
                     state.set_running(ControlMode::Brake);
+                    state.stop.record(StopCause::Commanded);
                     state.drive_ownership.release();
                     return MotorCommandOutcome::Applied;
                 } else {
@@ -1359,6 +1415,14 @@ where
                 _ => {
                     state.set_running(mode);
                 }
+            }
+            if matches!(
+                mode,
+                ControlMode::Stopped | ControlMode::Coast | ControlMode::Brake
+            ) {
+                state.stop.record(StopCause::Commanded);
+            } else {
+                state.stop.arm();
             }
             if let Some(request) = protocol_request {
                 state.drive_ownership.record_applied(request);
@@ -1407,6 +1471,7 @@ where
         // every cycle while the link stays down.
         if !foc.failsafe_active() {
             isr_log::raise(isr_log::Event::FailsafeLinkLost);
+            record_stop(state_mutex, StopCause::LinkLost);
         }
         foc.enter_failsafe();
     }
@@ -1507,6 +1572,13 @@ where
             raise_stored_config_faults(&st, fault_registry);
         }
         st.derating = driver.derating();
+        st.failsafe = if driver.failsafe_active() {
+            FailsafeState::Stopping
+        } else if driver.failsafe_latched() {
+            FailsafeState::Latched
+        } else {
+            FailsafeState::Idle
+        };
         CycleInputs {
             link_active: st.link_active,
             fet_t: st.last_adc.fet_temp_c_x10(),
@@ -1573,6 +1645,14 @@ where
                 deadman_expired,
                 link_lost: link_lost_unacked,
             });
+            record_stop(
+                state_mutex,
+                if deadman_expired {
+                    StopCause::Deadman
+                } else {
+                    StopCause::LinkLost
+                },
+            );
         }
         fault_registry.set(f);
     }
@@ -1641,7 +1721,12 @@ where
         // Running after a fault stop (and the config server's motor-running
         // gate stayed Busy forever). The Error latch is released by
         // process_commands once the host clears the registry.
-        critical_section::with(|cs| state_mutex.borrow(cs).borrow_mut().set_error());
+        let cause = StopCause::Fault(fault_registry.worst_category());
+        critical_section::with(|cs| {
+            let mut state = state_mutex.borrow(cs).borrow_mut();
+            state.set_error();
+            state.stop.record(cause);
+        });
         publish_current_offset_outcome(state_mutex, driver);
         return None;
     }
@@ -1660,6 +1745,10 @@ where
     {
         if !driver.failsafe_active() {
             isr_log::raise(isr_log::Event::FailsafeStoppingFault);
+            record_stop(
+                state_mutex,
+                StopCause::Fault(fault_registry.worst_category()),
+            );
         }
         driver.enter_failsafe();
     }
@@ -1789,6 +1878,14 @@ where
                 driver.end_commissioning();
             }
             isr_log::raise(isr_log::Event::StepError(_e));
+            record_stop(
+                state_mutex,
+                StopCause::StepError(match _e {
+                    StepError::NotCalibrated => StepErrorKind::NotCalibrated,
+                    StepError::Overcurrent => StepErrorKind::Overcurrent,
+                    StepError::SourceLimit => StepErrorKind::SourceLimit,
+                }),
+            );
             if matches!(_e, StepError::Overcurrent) {
                 // The driver tripped its dq-magnitude protection (and cut
                 // PWM itself). Surface it: latch the fault so the host sees
