@@ -729,6 +729,9 @@ pub struct TelemetryConfigAck {
 /// gate that refused the command.
 /// `SlowTelemetry` gains `velocity`, `iq`, `stop` (`StopInfo`: the cause of
 /// the last run's end and a count of unrequested stops) and `failsafe`.
+/// `FaultInfo.details: String<128>` becomes `detail: FaultDetail` (typed
+/// values; clients format them), and `FaultRequest::History` pages the
+/// per-category history since boot.
 pub const ICD_PROTO_VERSION: u16 = 24;
 
 /// Current feedback and host enrichment use all three measured shunts.
@@ -917,6 +920,9 @@ pub enum FaultRequest {
     /// Clear against an exact observed registry generation. The request ID
     /// makes a lost-response retry unable to clear a later re-occurrence.
     Clear(Keyed<FaultClear>),
+    // postcard encodes the variant index — append only.
+    /// Read the history since boot from this category index on.
+    History { start: u8 },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, Schema)]
@@ -959,6 +965,7 @@ pub enum FaultResponse {
         snapshot: FaultSnapshot,
     },
     Conflict(FaultSnapshot),
+    History(crate::foc::fault::FaultHistory),
 }
 
 // ============================================================================

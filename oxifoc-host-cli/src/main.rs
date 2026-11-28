@@ -330,6 +330,11 @@ enum Command {
             help = "Stop watching after this many seconds (0 = until Ctrl-C)"
         )]
         seconds: u64,
+        #[arg(
+            long,
+            help = "Faults raised since boot: count, first and last episode per category"
+        )]
+        history: bool,
     },
     /// Start the motor in current (torque) control
     Start {
@@ -793,7 +798,33 @@ fn main() -> Result<()> {
             clear_category,
             watch,
             seconds,
+            history,
         } => {
+            if history {
+                let records = oxifoc_host_lib::ops::fault::history(&runtime.cmd_tx)?;
+                let human = if records.is_empty() {
+                    "no faults since boot".to_string()
+                } else {
+                    records
+                        .iter()
+                        .map(|r| {
+                            let text = oxifoc_host_lib::ops::fault::detail_text;
+                            format!(
+                                "{:?}: {}x, first (gen {}) {}, last (gen {}) {}",
+                                r.category,
+                                r.count,
+                                r.first.generation,
+                                text(&r.first.detail),
+                                r.last.generation,
+                                text(&r.last.detail),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                emit(json, serde_json::to_value(&records)?, human);
+                return Ok(());
+            }
             if watch {
                 watch::watch_faults(&runtime, seconds, json)?;
                 return Ok(());
@@ -814,7 +845,14 @@ fn main() -> Result<()> {
                 let lines: Vec<String> = resp
                     .faults
                     .iter()
-                    .map(|f| format!("{:?} [{:?}]: {}", f.category, f.severity, f.details))
+                    .map(|f| {
+                        format!(
+                            "{:?} [{:?}]: {}",
+                            f.category,
+                            f.severity,
+                            oxifoc_host_lib::ops::fault::detail_text(&f.detail)
+                        )
+                    })
                     .collect();
                 format!("{} active fault(s):\n  {}", resp.total, lines.join("\n  "))
             };

@@ -1,7 +1,6 @@
 //! Platform-specific fault types for Simple FOCer 2 (STM32F405 + DRV8301)
 
-use heapless::String;
-use oxifoc_core::foc::fault::{FaultCategory, PlatformFault};
+use oxifoc_core::foc::fault::{FaultCategory, FaultDetail, GateDriverFlags, PlatformFault};
 use oxifoc_core::foc::hall_sensor::HallFaultKind;
 
 // Import DRV8301 fault status from driver crate
@@ -61,64 +60,15 @@ impl PlatformFault for F405Fault {
         }
     }
 
-    fn details(&self) -> String<128> {
-        let mut s = String::new();
+    fn detail(&self) -> FaultDetail {
         match self {
-            Self::DrvFault(status) => {
-                // Build a string with all the DRV8301 fault flags
-                if status.fetha_oc {
-                    let _ = s.push_str("PhA_H_OC ");
-                }
-                if status.fetla_oc {
-                    let _ = s.push_str("PhA_L_OC ");
-                }
-                if status.fethb_oc {
-                    let _ = s.push_str("PhB_H_OC ");
-                }
-                if status.fetlb_oc {
-                    let _ = s.push_str("PhB_L_OC ");
-                }
-                if status.fethc_oc {
-                    let _ = s.push_str("PhC_H_OC ");
-                }
-                if status.fetlc_oc {
-                    let _ = s.push_str("PhC_L_OC ");
-                }
-                if status.otsd {
-                    let _ = s.push_str("ThermalShutdown ");
-                }
-                if status.otw {
-                    let _ = s.push_str("ThermalWarn ");
-                }
-                if status.gvdd_uv {
-                    let _ = s.push_str("GVDD_UV ");
-                }
-                if status.gvdd_ov {
-                    let _ = s.push_str("GVDD_OV ");
-                }
-                if status.pvdd_uv {
-                    let _ = s.push_str("PVDD_UV ");
-                }
-            }
-            Self::DrvConfigFailed => {
-                let _ = s.push_str("config SPI failed, gate driver disabled");
-            }
-            Self::BoardCalibrationInvalid => {
-                let _ = s.push_str(
-                    "invalid stored board calibration; motor start blocked until repaired",
-                );
-            }
-            Self::ConfigCorrupt => {
-                let _ = s.push_str(oxifoc_core::foc::fault::CONFIG_CORRUPT_DETAILS);
-            }
-            Self::HallError(kind) => {
-                return kind.details();
-            }
-            _ => {
-                // No additional details for other faults
-            }
+            Self::DrvFault(status) => FaultDetail::GateDriver {
+                flags: gate_driver_flags(status),
+            },
+            Self::DrvConfigFailed => FaultDetail::GateDriverConfigFailed,
+            Self::HallError(kind) => FaultDetail::Hall(*kind),
+            _ => FaultDetail::None,
         }
-        s
     }
 
     // severity(): central per-category policy (FaultCategory::severity).
@@ -146,4 +96,21 @@ impl PlatformFault for F405Fault {
             _ => None,
         }
     }
+}
+
+/// The DRV8301 status as the protocol's portable gate-driver bits.
+fn gate_driver_flags(status: &DrvFaultStatus) -> u16 {
+    let bit = |set: bool, flag: u16| if set { flag } else { 0 };
+    let oc = GateDriverFlags::fet_overcurrent;
+    bit(status.gvdd_uv, GateDriverFlags::GVDD_UNDERVOLTAGE)
+        | bit(status.gvdd_ov, GateDriverFlags::GVDD_OVERVOLTAGE)
+        | bit(status.pvdd_uv, GateDriverFlags::PVDD_UNDERVOLTAGE)
+        | bit(status.otsd, GateDriverFlags::OVERTEMP_SHUTDOWN)
+        | bit(status.otw, GateDriverFlags::OVERTEMP_WARNING)
+        | bit(status.fetha_oc, oc(0, false))
+        | bit(status.fetla_oc, oc(0, true))
+        | bit(status.fethb_oc, oc(1, false))
+        | bit(status.fetlb_oc, oc(1, true))
+        | bit(status.fethc_oc, oc(2, false))
+        | bit(status.fetlc_oc, oc(2, true))
 }

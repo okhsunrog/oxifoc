@@ -30,9 +30,6 @@ impl PlatformFault for TestFault {
     fn category(&self) -> FaultCategory {
         FaultCategory::OverCurrent
     }
-    fn details(&self) -> heapless::String<128> {
-        heapless::String::new()
-    }
 }
 
 struct BootFlag(bool);

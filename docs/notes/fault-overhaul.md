@@ -94,10 +94,10 @@ Stranding the rider over a transient is itself a hazard.
   coalesced state. `SlowTelemetry.fault_generation` is the host poll
   backstop (newer generation → re-query via `FaultEndpoint`), including
   refinements where the count is unchanged.
-- Fault moment snapshot: put I/vbus/erpm/temp at trip time into
-  `details` (VESC fdata pattern). The full answer is the device-RAM
-  burst capture with fault pre-trigger (TODO.md Host) — same trigger
-  point, richer data.
+- Fault moment snapshot: done as `FaultInfo.detail` (`FaultDetail`, the
+  values at trip time) plus the per-category history (count, first and
+  last episode). The bridge's PSRAM ring recording, frozen one second
+  after a stopping fault, is the richer trace.
 
 ### 3. Derating layer (graduated limits)
 

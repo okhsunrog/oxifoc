@@ -43,7 +43,14 @@ pub fn watch_faults(runtime: &HostRuntime, seconds: u64, json: bool) -> Result<(
                     let lines: Vec<String> = snapshot
                         .faults
                         .iter()
-                        .map(|f| format!("{:?} [{:?}]: {}", f.category, f.severity, f.details))
+                        .map(|f| {
+                            format!(
+                                "{:?} [{:?}]: {}",
+                                f.category,
+                                f.severity,
+                                oxifoc_host_lib::ops::fault::detail_text(&f.detail)
+                            )
+                        })
                         .collect();
                     println!(
                         "{} active fault(s):\n  {}",

@@ -6,7 +6,10 @@ use crate::foc::clamp_f32;
 use crate::foc::config::BoardConfig;
 use crate::foc::fast_math::sqrtf;
 #[cfg(feature = "runtime")]
-use crate::foc::fault::{FaultCategory, FaultRegistry, PlatformFault, VOLTAGE_HYSTERESIS_MV};
+use crate::foc::fault::{
+    FaultCategory, FaultDetail, FaultRegistry, PlatformFault, TemperatureSensor,
+    VOLTAGE_HYSTERESIS_MV,
+};
 use crate::foc::phase::PhaseProvider;
 use crate::foc::pwm::{PhasePwm, QAxisModulation};
 use crate::foc::sensors::CurrentSensor;
@@ -337,10 +340,7 @@ impl ProtectionMonitor {
                 && !registry.has_category(FaultCategory::OverVoltage)
                 && let Some(f) = F::from_category(FaultCategory::OverVoltage)
             {
-                registry.set(f);
-                crate::isr_log::raise(crate::isr_log::Event::OverVoltage {
-                    vbus: sample.vbus.value,
-                });
+                registry.set_with(f, FaultDetail::BusVoltage { vbus: sample.vbus });
             }
         } else {
             self.ov_integral *= decay;
@@ -352,10 +352,7 @@ impl ProtectionMonitor {
                 && !registry.has_category(FaultCategory::UnderVoltage)
                 && let Some(f) = F::from_category(FaultCategory::UnderVoltage)
             {
-                registry.set(f);
-                crate::isr_log::raise(crate::isr_log::Event::UnderVoltage {
-                    vbus: sample.vbus.value,
-                });
+                registry.set_with(f, FaultDetail::BusVoltage { vbus: sample.vbus });
             }
         } else {
             self.uv_integral *= decay;
@@ -377,11 +374,12 @@ impl ProtectionMonitor {
             && !registry.has_category(FaultCategory::OverTemp)
             && let Some(f) = F::from_category(FaultCategory::OverTemp)
         {
-            registry.set(f);
-            crate::isr_log::raise(crate::isr_log::Event::OverTemp {
-                fet_over,
-                motor_over,
-            });
+            let (sensor, temp_c_x10) = if fet_over {
+                (TemperatureSensor::Fet, sample.fet_temp_c_x10)
+            } else {
+                (TemperatureSensor::Motor, sample.motor_temp_c_x10)
+            };
+            registry.set_with(f, FaultDetail::Temperature { sensor, temp_c_x10 });
         }
 
         // --- Graduated derating (decimated) ---

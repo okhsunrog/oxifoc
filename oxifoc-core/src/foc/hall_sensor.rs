@@ -320,8 +320,11 @@ pub enum HallError {
 /// warning fault (docs/notes/fault-overhaul.md §5). Produced by the wire
 /// detectors below ([`HallSensor::fault_kind`]) and by the health tracking
 /// in `PhaseManager` (stale / invalid).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
+)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+// postcard encodes the variant index — append only.
 pub enum HallFaultKind {
     /// Invalid state (0b000/0b111) observed — wiring or pull-up trouble.
     InvalidState,
@@ -338,38 +341,6 @@ pub enum HallFaultKind {
     /// Error rate over the observation window exceeded the threshold —
     /// stochastic glitches (contact bounce, EMI) rather than a clean break.
     ErrorRate,
-}
-
-impl HallFaultKind {
-    /// Human-readable details for the protocol `FaultInfo` — shared by the
-    /// platform fault enums so the wording stays identical everywhere.
-    pub fn details(&self) -> heapless::String<128> {
-        let mut s = heapless::String::new();
-        match self {
-            Self::InvalidState => {
-                let _ = s.push_str("invalid state (0/7) - wiring/pull-up");
-            }
-            Self::StaleAtSpeed => {
-                let _ = s.push_str("edges stopped at speed - dead cable/sensor");
-            }
-            Self::WireDead { mask } => {
-                let _ = s.push_str("dead wire:");
-                for bit in 0..3u8 {
-                    if mask & (1 << bit) != 0 {
-                        let _ = s.push_str(match bit {
-                            0 => " H1",
-                            1 => " H2",
-                            _ => " H3",
-                        });
-                    }
-                }
-            }
-            Self::ErrorRate => {
-                let _ = s.push_str("high error rate - bounce/EMI");
-            }
-        }
-        s
-    }
 }
 
 /// Wire-health observation window length, in observed hall transitions
@@ -2871,11 +2842,5 @@ mod tests {
             t += 1000;
         }
         assert_eq!(hall.fault_kind(), Some(HallFaultKind::ErrorRate));
-    }
-
-    #[test]
-    fn wire_details_name_the_pins() {
-        let d = HallFaultKind::WireDead { mask: 0b101 }.details();
-        assert_eq!(d.as_str(), "dead wire: H1 H3");
     }
 }

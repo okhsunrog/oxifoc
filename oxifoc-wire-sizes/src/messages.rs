@@ -20,7 +20,7 @@ use ergot::{
     },
 };
 use oxifoc_core::{
-    foc::fault::{FaultCategory, FaultInfo},
+    foc::fault::{FaultCategory, FaultDetail, FaultInfo},
     icd::{
         BridgeDiagEndpoint, BridgeOtaEndpoint, ConfigEndpoint, DetectEndpoint, DiagEndpoint,
         FaultEndpoint, FaultTopic, HardwareInfoEndpoint, MotorEndpoint, PairingEndpoint,
@@ -503,15 +503,26 @@ fn faults(count: usize) -> FaultSnapshot {
     let all = [
         (
             FaultCategory::HallError,
-            "edges stopped at speed - dead cable/sensor",
+            FaultDetail::Hall(oxifoc_core::foc::hall_sensor::HallFaultKind::StaleAtSpeed),
         ),
-        (FaultCategory::OverTemp, ""),
-        (FaultCategory::UnderVoltage, ""),
+        (
+            FaultCategory::OverTemp,
+            FaultDetail::Temperature {
+                sensor: oxifoc_core::foc::fault::TemperatureSensor::Fet,
+                temp_c_x10: Some(912),
+            },
+        ),
+        (
+            FaultCategory::UnderVoltage,
+            FaultDetail::BusVoltage {
+                vbus: oxifoc_core::units::volts(28.4),
+            },
+        ),
     ];
     let mut faults = heapless::Vec::new();
-    for (category, details) in &all[..count] {
+    for (category, detail) in &all[..count] {
         faults
-            .push(FaultInfo::new(*category, details))
+            .push(FaultInfo::new(*category, *detail))
             .expect("three faults fit");
     }
     FaultSnapshot {

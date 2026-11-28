@@ -790,9 +790,6 @@ fn process_commands_switches_phase_source() {
         fn category(&self) -> FaultCategory {
             FaultCategory::OverCurrent
         }
-        fn details(&self) -> heapless::String<128> {
-            heapless::String::new()
-        }
     }
 
     let state: CriticalSectionMutex<RefCell<MotorControlState>> =
@@ -924,9 +921,6 @@ fn process_commands_rejects_non_finite_payloads() {
         fn category(&self) -> FaultCategory {
             FaultCategory::OverCurrent
         }
-        fn details(&self) -> heapless::String<128> {
-            heapless::String::new()
-        }
     }
 
     let state: CriticalSectionMutex<RefCell<MotorControlState>> =
@@ -1038,9 +1032,6 @@ fn process_commands_blocks_start_during_flash_op() {
     impl PlatformFault for TestFault {
         fn category(&self) -> FaultCategory {
             FaultCategory::OverCurrent
-        }
-        fn details(&self) -> heapless::String<128> {
-            heapless::String::new()
         }
     }
 
@@ -1156,9 +1147,6 @@ fn link_loss_arms_failsafe_policy() {
     impl PlatformFault for TestFault {
         fn category(&self) -> FaultCategory {
             FaultCategory::OverCurrent
-        }
-        fn details(&self) -> heapless::String<128> {
-            heapless::String::new()
         }
     }
 
@@ -1476,9 +1464,6 @@ fn brake_speed_gated_and_survives_link_loss() {
     impl PlatformFault for TestFault {
         fn category(&self) -> FaultCategory {
             FaultCategory::OverCurrent
-        }
-        fn details(&self) -> heapless::String<128> {
-            heapless::String::new()
         }
     }
 
@@ -3753,9 +3738,6 @@ mod severity_gate {
                 Self::CommTimeout => FaultCategory::CommTimeout,
                 Self::Derating => FaultCategory::Derating,
             }
-        }
-        fn details(&self) -> heapless::String<128> {
-            heapless::String::new()
         }
         fn from_hall_kind(_kind: HallFaultKind) -> Option<Self> {
             Some(Self::Hall)

@@ -20,10 +20,6 @@ pub const POLL_MS: u64 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Event {
-    CommTimeout {
-        deadman_expired: bool,
-        link_lost: bool,
-    },
     FailsafeLinkLost,
     FailsafeStoppingFault,
     KillCutGate,
@@ -31,21 +27,6 @@ pub(crate) enum Event {
         policy: u8,
         terminal: u8,
         seed_iq: f32,
-    },
-    OverVoltage {
-        vbus: f32,
-    },
-    UnderVoltage {
-        vbus: f32,
-    },
-    OverTemp {
-        fet_over: bool,
-        motor_over: bool,
-    },
-    SwOvercurrent {
-        ia: f32,
-        ib: f32,
-        ic: f32,
     },
     StepError(StepError),
     ParkBrakeReleased {
@@ -57,7 +38,7 @@ pub(crate) enum Event {
 }
 
 #[cfg(any(all(feature = "defmt", feature = "runtime"), test))]
-const KINDS: usize = 13;
+const KINDS: usize = 8;
 #[cfg(any(all(feature = "defmt", feature = "runtime"), test))]
 const _: () = assert!(KINDS <= 32, "the pending set is one u32");
 
@@ -126,32 +107,20 @@ pub async fn run<T: crate::timer::Timer>() -> ! {
 impl Event {
     #[cfg_attr(not(all(feature = "defmt", feature = "runtime")), allow(dead_code))]
     fn encode(self) -> (usize, [u32; 3]) {
-        let b = u32::from;
         let f = f32::to_bits;
         match self {
-            Self::CommTimeout {
-                deadman_expired,
-                link_lost,
-            } => (0, [b(deadman_expired), b(link_lost), 0]),
-            Self::FailsafeLinkLost => (1, [0; 3]),
-            Self::FailsafeStoppingFault => (2, [0; 3]),
-            Self::KillCutGate => (3, [0; 3]),
+            Self::FailsafeLinkLost => (0, [0; 3]),
+            Self::FailsafeStoppingFault => (1, [0; 3]),
+            Self::KillCutGate => (2, [0; 3]),
             Self::StopSequenceArmed {
                 policy,
                 terminal,
                 seed_iq,
-            } => (4, [policy.into(), terminal.into(), f(seed_iq)]),
-            Self::OverVoltage { vbus } => (5, [f(vbus), 0, 0]),
-            Self::UnderVoltage { vbus } => (6, [f(vbus), 0, 0]),
-            Self::OverTemp {
-                fet_over,
-                motor_over,
-            } => (7, [b(fet_over), b(motor_over), 0]),
-            Self::SwOvercurrent { ia, ib, ic } => (8, [f(ia), f(ib), f(ic)]),
-            Self::StepError(e) => (9, [e as u32, 0, 0]),
-            Self::ParkBrakeReleased { current, limit } => (10, [f(current), f(limit), 0]),
-            Self::NonFiniteCommand => (11, [0; 3]),
-            Self::BrakeRampAtSpeed => (12, [0; 3]),
+            } => (3, [policy.into(), terminal.into(), f(seed_iq)]),
+            Self::StepError(e) => (4, [e as u32, 0, 0]),
+            Self::ParkBrakeReleased { current, limit } => (5, [f(current), f(limit), 0]),
+            Self::NonFiniteCommand => (6, [0; 3]),
+            Self::BrakeRampAtSpeed => (7, [0; 3]),
         }
     }
 
@@ -159,57 +128,35 @@ impl Event {
     fn decode(kind: usize, [w0, w1, w2]: [u32; 3]) -> Option<Self> {
         let f = f32::from_bits;
         Some(match kind {
-            0 => Self::CommTimeout {
-                deadman_expired: w0 != 0,
-                link_lost: w1 != 0,
-            },
-            1 => Self::FailsafeLinkLost,
-            2 => Self::FailsafeStoppingFault,
-            3 => Self::KillCutGate,
-            4 => Self::StopSequenceArmed {
+            0 => Self::FailsafeLinkLost,
+            1 => Self::FailsafeStoppingFault,
+            2 => Self::KillCutGate,
+            3 => Self::StopSequenceArmed {
                 policy: w0 as u8,
                 terminal: w1 as u8,
                 seed_iq: f(w2),
             },
-            5 => Self::OverVoltage { vbus: f(w0) },
-            6 => Self::UnderVoltage { vbus: f(w0) },
-            7 => Self::OverTemp {
-                fet_over: w0 != 0,
-                motor_over: w1 != 0,
-            },
-            8 => Self::SwOvercurrent {
-                ia: f(w0),
-                ib: f(w1),
-                ic: f(w2),
-            },
-            9 => Self::StepError(match w0 {
+            4 => Self::StepError(match w0 {
                 0 => StepError::NotCalibrated,
                 1 => StepError::Overcurrent,
                 _ => StepError::SourceLimit,
             }),
-            10 => Self::ParkBrakeReleased {
+            5 => Self::ParkBrakeReleased {
                 current: f(w0),
                 limit: f(w1),
             },
-            11 => Self::NonFiniteCommand,
-            12 => Self::BrakeRampAtSpeed,
+            6 => Self::NonFiniteCommand,
+            7 => Self::BrakeRampAtSpeed,
             _ => return None,
         })
     }
 }
 
-// The texts are matched by scripts/benchsuite.py ("CommTimeout raised",
-// "stop sequence armed", "FAULT:", "FOC step error"). Command rejections
-// are not logged: the reply carries a `SafetyReason`.
+// The texts are matched by scripts/benchsuite.py ("stop sequence armed",
+// "FOC step error"). Faults and command rejections are not logged: their
+// values and reasons travel in the protocol.
 fn print(event: Event) {
     match event {
-        Event::CommTimeout {
-            deadman_expired,
-            link_lost,
-        } => warn!(
-            "CommTimeout raised: deadman_expired={} link_lost={}",
-            deadman_expired, link_lost
-        ),
         Event::FailsafeLinkLost => warn!("failsafe: host link lost while running"),
         Event::FailsafeStoppingFault => warn!("failsafe: stopping-class fault active"),
         Event::KillCutGate => error!("KILL fault active: cutting gate drive"),
@@ -221,20 +168,6 @@ fn print(event: Event) {
             "stop sequence armed: policy={} terminal={} seed_iq={}",
             policy, terminal, seed_iq
         ),
-        Event::OverVoltage { vbus } => error!("OverVoltage FAULT: vbus = {} V (integrated)", vbus),
-        Event::UnderVoltage { vbus } => {
-            error!("UnderVoltage FAULT: vbus = {} V (integrated)", vbus);
-        }
-        Event::OverTemp {
-            fet_over,
-            motor_over,
-        } => error!(
-            "OverTemp FAULT (fet_over={}, motor_over={})",
-            fet_over, motor_over
-        ),
-        Event::SwOvercurrent { ia, ib, ic } => {
-            error!("SW overcurrent FAULT: ia={}, ib={}, ic={}", ia, ib, ic);
-        }
         Event::StepError(e) => error!("FOC step error: {:?}", e),
         Event::ParkBrakeReleased { current, limit } => warn!(
             "park brake: short current {} A past the {} A limit without an angle, releasing",
@@ -253,10 +186,6 @@ mod round_trip {
     #[test]
     fn events_round_trip_through_their_words() {
         let events = [
-            Event::CommTimeout {
-                deadman_expired: true,
-                link_lost: false,
-            },
             Event::FailsafeLinkLost,
             Event::FailsafeStoppingFault,
             Event::KillCutGate,
@@ -264,17 +193,6 @@ mod round_trip {
                 policy: 2,
                 terminal: 1,
                 seed_iq: -1.5,
-            },
-            Event::OverVoltage { vbus: 58.25 },
-            Event::UnderVoltage { vbus: 9.5 },
-            Event::OverTemp {
-                fet_over: false,
-                motor_over: true,
-            },
-            Event::SwOvercurrent {
-                ia: 1.0,
-                ib: -2.0,
-                ic: 3.0,
             },
             Event::StepError(StepError::NotCalibrated),
             Event::StepError(StepError::Overcurrent),

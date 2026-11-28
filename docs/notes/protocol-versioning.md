@@ -165,6 +165,15 @@ step error); `stop.unsolicited` counts runs since boot that ended without
 being asked to. `failsafe` is `Idle`, `Stopping` while the stop sequence
 carries the motor, or `Latched` until a safe mode acknowledges it.
 
+Faults carry typed values instead of a text string: `FaultInfo.detail` is a
+`FaultDetail` (the bus voltage at an over- or under-voltage trip, the
+sensor and its reading at an over-temperature, the Hall fault kind,
+gate-driver status bits, a failed gate-driver configuration). The device formats no text; clients do (host-lib
+`ops::fault::detail_text`). `FaultRequest::History { start }` answers a
+page of up to eight `FaultRecord`s: per category since boot, the number of
+episodes and the first and last one, each with the registry generation
+that raised it and its values. Clearing faults keeps the history.
+
 
 The host validates, in order:
 

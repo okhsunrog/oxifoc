@@ -56,7 +56,7 @@ fn faults_to_rows(resp: &FaultSnapshot) -> (Vec<FaultRow>, i32) {
         .map(|f| FaultRow {
             category: SharedString::from(format!("{:?}", f.category)),
             severity: SharedString::from(format!("{:?}", f.severity)),
-            details: SharedString::from(f.details.as_str()),
+            details: SharedString::from(ops::fault::detail_text(&f.detail)),
             category_id: fault_category_id(f.category),
         })
         .collect();

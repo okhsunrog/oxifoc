@@ -229,6 +229,9 @@ pub async fn fault_server<NS, F, const N: usize>(
                     FaultRequest::Query => {
                         FaultResponse::Snapshot(fault_registry.snapshot_response())
                     }
+                    FaultRequest::History { start } => {
+                        FaultResponse::History(fault_registry.history_page(*start))
+                    }
                     FaultRequest::Clear(keyed) => {
                         let duplicate = critical_section::with(|cs| {
                             clear_cache

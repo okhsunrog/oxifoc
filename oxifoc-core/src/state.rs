@@ -1638,13 +1638,10 @@ where
     if (deadman_expired || link_lost_unacked)
         && let Some(f) = F::from_category(FaultCategory::CommTimeout)
     {
-        // Log the raise edge only, and say which detector fired — the two have
-        // different bench remedies (host affirm cadence vs transport drop).
+        // Record the stop on the raise edge, naming the detector: the two
+        // have different bench remedies (host affirm cadence vs transport
+        // drop).
         if !fault_registry.has_category(FaultCategory::CommTimeout) {
-            isr_log::raise(isr_log::Event::CommTimeout {
-                deadman_expired,
-                link_lost: link_lost_unacked,
-            });
             record_stop(
                 state_mutex,
                 if deadman_expired {
@@ -1654,6 +1651,9 @@ where
                 },
             );
         }
+        // No FaultDetail: building one here cost every motion cycle ~40 CPU
+        // cycles of codegen in run_foc_cycle on the MK5 bench, in line or
+        // out. The status' stop cause names the detector.
         fault_registry.set(f);
     }
 
@@ -1860,12 +1860,9 @@ where
                 && !fault_registry.has_category(FaultCategory::OverCurrent)
                 && let Some(f) = F::from_category(FaultCategory::OverCurrent)
             {
+                // No phase currents in the fault: same codegen cost as
+                // CommTimeout's detail above.
                 fault_registry.set(f);
-                isr_log::raise(isr_log::Event::SwOvercurrent {
-                    ia: telem.ia.value,
-                    ib: telem.ib.value,
-                    ic: telem.ic.value,
-                });
             }
             Some(telem)
         }

@@ -105,7 +105,6 @@ impl PhaseRecorder {
         sequence: u32,
         speed: impl FnOnce() -> Option<ElectricalAngularVelocity>,
     ) {
-        use oxifoc_core::foc::fault::PlatformFault;
         let registry = &crate::FAULT_REGISTRY;
         let generation = registry.generation();
         if generation == self.fault_generation {
@@ -118,10 +117,7 @@ impl PhaseRecorder {
         };
         // ADC owns execution here; no lower-priority registry writer can
         // intervene. No strings, allocation or transport in the snapshot.
-        let mask = registry
-            .snapshot()
-            .iter()
-            .fold(0_u32, |mask, fault| mask | (1 << fault.category() as u32));
+        let mask = registry.categories();
         for (word, value) in slot.iter().zip([sequence, generation, mask, bits(speed())]) {
             word.store(value, Ordering::Relaxed);
         }

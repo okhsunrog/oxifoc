@@ -31,10 +31,9 @@ use embassy_sync::blocking_mutex::CriticalSectionMutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 #[cfg(feature = "runtime")]
 use embassy_sync::signal::Signal;
-#[cfg(feature = "runtime")]
 use heapless::Vec;
 
-use heapless::String;
+use crate::units::ElectricPotential;
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
@@ -111,6 +110,9 @@ pub enum FaultSeverity {
 }
 
 impl FaultCategory {
+    /// Number of categories (the last variant's index + 1).
+    pub const COUNT: usize = Self::ObserverNonFinite as usize + 1;
+
     /// Central severity policy (one place, shared by every board) — the
     /// rationale table lives in `docs/notes/fault-overhaul.md`. Platforms
     /// can override per-fault via [`PlatformFault::severity`] but should
@@ -144,36 +146,107 @@ impl FaultCategory {
 /// Contains a category (fixed enum), the response class, plus a
 /// human-readable detail string that platforms can populate with specific
 /// information.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Schema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Schema)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct FaultInfo {
     /// Fault category
     pub category: FaultCategory,
     /// What the firmware did about it (drives the remote's vibration/UI)
     pub severity: FaultSeverity,
-    /// Human-readable details (platform-specific)
-    pub details: String<128>,
+    /// The typed values captured when it was raised; clients turn them into
+    /// text, the device formats nothing.
+    pub detail: FaultDetail,
 }
 
 impl FaultInfo {
-    /// Create a new fault info with category and details
-    pub fn new(category: FaultCategory, details: &str) -> Self {
-        let mut s = String::new();
-        let _ = s.push_str(details);
+    pub fn new(category: FaultCategory, detail: FaultDetail) -> Self {
         Self {
             category,
             severity: category.severity(),
-            details: s,
+            detail,
         }
     }
+}
 
-    /// Create a fault info with just a category (no details)
-    pub fn from_category(category: FaultCategory) -> Self {
-        Self {
-            category,
-            severity: category.severity(),
-            details: String::new(),
-        }
+/// What the firmware measured or knew when a fault was raised (the first
+/// sample of the episode).
+// postcard encodes the variant index — append only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Schema)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum FaultDetail {
+    #[default]
+    None,
+    /// Bus voltage at the over- or under-voltage trip.
+    BusVoltage {
+        vbus: ElectricPotential,
+    },
+    /// The sensor over its limit and its reading, 0.1 °C.
+    Temperature {
+        sensor: TemperatureSensor,
+        temp_c_x10: Option<i16>,
+    },
+    Hall(HallFaultKind),
+    /// Gate-driver status bits ([`GateDriverFlags`]).
+    GateDriver {
+        flags: u16,
+    },
+    /// The gate driver could not be configured at boot.
+    GateDriverConfigFailed,
+}
+
+/// One episode of a fault: the registry generation that raised it (orders
+/// episodes across categories) and the values it was raised with.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Schema)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct FaultOccurrence {
+    pub generation: u32,
+    pub detail: FaultDetail,
+}
+
+/// A category's history since boot. `faults clear` keeps it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Schema)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct FaultRecord {
+    pub category: FaultCategory,
+    /// Episodes raised since boot.
+    pub count: u16,
+    pub first: FaultOccurrence,
+    /// The latest episode, or its latest refinement.
+    pub last: FaultOccurrence,
+}
+
+/// Records per history page: eight worst-case records fit a 505-byte BLE
+/// frame with the Ergot header.
+pub const FAULT_HISTORY_PAGE: usize = 8;
+
+/// One page of the fault history (`FaultRequest::History`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Schema)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct FaultHistory {
+    pub records: Vec<FaultRecord, FAULT_HISTORY_PAGE>,
+    /// Ask again from this category index for the rest.
+    pub next: Option<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum TemperatureSensor {
+    Fet,
+    Motor,
+}
+
+/// Bits of [`FaultDetail::GateDriver`], shared by every board's driver.
+pub struct GateDriverFlags;
+
+impl GateDriverFlags {
+    pub const GVDD_UNDERVOLTAGE: u16 = 1 << 0;
+    pub const GVDD_OVERVOLTAGE: u16 = 1 << 1;
+    pub const PVDD_UNDERVOLTAGE: u16 = 1 << 2;
+    pub const OVERTEMP_SHUTDOWN: u16 = 1 << 3;
+    pub const OVERTEMP_WARNING: u16 = 1 << 4;
+    /// Overcurrent of one FET: bit `5 + 2 * phase + low_side`.
+    pub const fn fet_overcurrent(phase: u8, low_side: bool) -> u16 {
+        1 << (5 + 2 * phase + low_side as u8)
     }
 }
 
@@ -198,16 +271,12 @@ impl FaultInfo {
 ///         }
 ///     }
 ///
-///     fn details(&self) -> String<128> {
+///     fn detail(&self) -> FaultDetail {
 ///         match self {
-///             MyPlatformFault::DrvFault(status) => {
-///                 let mut s = String::new();
-///                 if status.fetha_oc { s.push_str("PhA_OC "); }
-///                 if status.otsd { s.push_str("ThermalShutdown "); }
-///                 // ...
-///                 s
-///             }
-///             _ => String::new(),
+///             MyPlatformFault::DrvFault(status) => FaultDetail::GateDriver {
+///                 flags: gate_driver_flags(status),
+///             },
+///             _ => FaultDetail::None,
 ///         }
 ///     }
 ///     // severity() comes from the category by default.
@@ -217,19 +286,11 @@ pub trait PlatformFault: Copy + Clone + PartialEq {
     /// Get the protocol-level fault category
     fn category(&self) -> FaultCategory;
 
-    /// Get human-readable details about this fault
-    ///
-    /// For driver faults, this might include specific flags like
-    /// "PhaseA_OC ThermalWarning GVDD_UV"
-    fn details(&self) -> String<128>;
-
-    /// Convert to protocol fault info
-    fn to_fault_info(&self) -> FaultInfo {
-        FaultInfo {
-            category: self.category(),
-            severity: self.severity(),
-            details: self.details(),
-        }
+    /// Values the fault itself carries (a Hall kind, driver status bits).
+    /// Raise sites can supply measured values instead through
+    /// [`FaultRegistry::set_with`].
+    fn detail(&self) -> FaultDetail {
+        FaultDetail::None
     }
 
     /// Response class. Defaults to the central per-category policy
@@ -304,15 +365,10 @@ impl PlatformFault for StandardFault {
         }
     }
 
-    fn details(&self) -> String<128> {
+    fn detail(&self) -> FaultDetail {
         match self {
-            Self::BoardCalibrationInvalid => {
-                String::try_from("invalid board calibration; repair before starting")
-                    .unwrap_or_default()
-            }
-            Self::ConfigCorrupt => String::try_from(CONFIG_CORRUPT_DETAILS).unwrap_or_default(),
-            Self::HallError(kind) => kind.details(),
-            _ => String::new(),
+            Self::HallError(kind) => FaultDetail::Hall(*kind),
+            _ => FaultDetail::None,
         }
     }
 
@@ -339,10 +395,6 @@ impl PlatformFault for StandardFault {
     }
 }
 
-/// Fault detail for [`FaultCategory::ConfigCorrupt`], shared by the boards.
-pub const CONFIG_CORRUPT_DETAILS: &str =
-    "unreadable stored config; rewrite the groups marked invalid";
-
 // ============================================================================
 // Fault Registry (requires runtime feature)
 // ============================================================================
@@ -357,8 +409,12 @@ pub const MAX_FAULTS: usize = 16;
 /// Faults are stored in a heapless Vec with their associated data.
 #[cfg(feature = "runtime")]
 pub struct FaultRegistry<F: PlatformFault> {
-    /// Active faults (protected by critical section)
-    faults: CriticalSectionMutex<RefCell<Vec<F, MAX_FAULTS>>>,
+    /// Active faults with the values they were raised with (protected by
+    /// critical section)
+    faults: CriticalSectionMutex<RefCell<Vec<(F, FaultDetail), MAX_FAULTS>>>,
+    /// Per category since boot: how often it was raised, the first and the
+    /// last episode. Clearing faults keeps it.
+    history: CriticalSectionMutex<RefCell<[Option<FaultRecord>; FaultCategory::COUNT]>>,
     /// Signal to wake tasks when faults change
     changed: Signal<CriticalSectionRawMutex, ()>,
     /// Lock-free mirror of the registry for the per-cycle ISR queries
@@ -408,9 +464,9 @@ const _: () = {
 };
 
 #[cfg(feature = "runtime")]
-fn summary_of<F: PlatformFault>(faults: &Vec<F, MAX_FAULTS>) -> u32 {
+fn summary_of<F: PlatformFault>(faults: &Vec<(F, FaultDetail), MAX_FAULTS>) -> u32 {
     let mut s = 0u32;
-    for f in faults.iter() {
+    for (f, _) in faults.iter() {
         s |= 1 << (f.category() as u32);
         match f.severity() {
             FaultSeverity::Kill => s |= SUMMARY_KILL | SUMMARY_STOPPING,
@@ -427,6 +483,7 @@ impl<F: PlatformFault> FaultRegistry<F> {
     pub const fn new() -> Self {
         Self {
             faults: CriticalSectionMutex::new(RefCell::new(Vec::new())),
+            history: CriticalSectionMutex::new(RefCell::new([None; FaultCategory::COUNT])),
             changed: Signal::new(),
             summary: core::sync::atomic::AtomicU32::new(0),
             generation: core::sync::atomic::AtomicU32::new(0),
@@ -442,25 +499,56 @@ impl<F: PlatformFault> FaultRegistry<F> {
     /// Re-setting an identical value stays silent, so a detector calling
     /// `set()` every ISR cycle cannot spam the topic.
     pub fn set(&self, fault: F) -> bool {
+        self.set_with(fault, fault.detail())
+    }
+
+    /// [`set`](Self::set) with the values measured at the raise site (the
+    /// bus voltage at an over-voltage trip, the phase currents at an
+    /// overcurrent). Re-setting the same fault with the same values is
+    /// silent, as for `set`.
+    pub fn set_with(&self, fault: F, detail: FaultDetail) -> bool {
         let (newly_added, value_changed) = self.faults.lock(|cell| {
             let mut faults = cell.borrow_mut();
             let cat = fault.category();
 
             // Check if this fault category is already present
-            let res = if let Some(pos) = faults.iter().position(|f| f.category() == cat) {
+            let res = if let Some(pos) = faults.iter().position(|(f, _)| f.category() == cat) {
                 // Update existing fault with new data
-                let changed = faults[pos] != fault;
-                faults[pos] = fault;
+                let changed = faults[pos] != (fault, detail);
+                faults[pos] = (fault, detail);
                 (false, changed)
             } else {
                 // Add new fault
-                (faults.push(fault).is_ok(), false)
+                (faults.push((fault, detail)).is_ok(), false)
             };
             self.summary
                 .store(summary_of(&faults), core::sync::atomic::Ordering::Relaxed);
             if res.0 || res.1 {
-                self.generation
-                    .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                let generation = self
+                    .generation
+                    .fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+                    .wrapping_add(1);
+                let occurrence = FaultOccurrence { generation, detail };
+                self.history.lock(|history| {
+                    let mut history = history.borrow_mut();
+                    let slot = &mut history[cat as usize];
+                    match (slot.as_mut(), res.0) {
+                        (Some(record), true) => {
+                            record.count = record.count.saturating_add(1);
+                            record.last = occurrence;
+                        }
+                        // A refinement of the active episode.
+                        (Some(record), false) => record.last = occurrence,
+                        (None, _) => {
+                            *slot = Some(FaultRecord {
+                                category: cat,
+                                count: 1,
+                                first: occurrence,
+                                last: occurrence,
+                            });
+                        }
+                    }
+                });
             }
             res
         });
@@ -476,7 +564,7 @@ impl<F: PlatformFault> FaultRegistry<F> {
     pub fn clear(&self, category: FaultCategory) {
         let removed = self.faults.lock(|cell| {
             let mut faults = cell.borrow_mut();
-            if let Some(pos) = faults.iter().position(|f| f.category() == category) {
+            if let Some(pos) = faults.iter().position(|(f, _)| f.category() == category) {
                 faults.swap_remove(pos);
                 self.summary
                     .store(summary_of(&faults), core::sync::atomic::Ordering::Relaxed);
@@ -534,7 +622,7 @@ impl<F: PlatformFault> FaultRegistry<F> {
             let mut faults = cell.borrow_mut();
             let changed = match category {
                 Some(category) => {
-                    if let Some(pos) = faults.iter().position(|f| f.category() == category) {
+                    if let Some(pos) = faults.iter().position(|(f, _)| f.category() == category) {
                         faults.swap_remove(pos);
                         true
                     } else {
@@ -579,6 +667,12 @@ impl<F: PlatformFault> FaultRegistry<F> {
         self.summary.load(core::sync::atomic::Ordering::Relaxed) & SUMMARY_STOPPING != 0
     }
 
+    /// Active categories as a bit set (bit = `FaultCategory` discriminant),
+    /// read lock-free from the summary.
+    pub fn categories(&self) -> u32 {
+        self.summary.load(core::sync::atomic::Ordering::Relaxed) & SUMMARY_CATEGORIES
+    }
+
     /// Check if a specific fault category is active
     pub fn has_category(&self, category: FaultCategory) -> bool {
         self.summary.load(core::sync::atomic::Ordering::Relaxed) & (1 << (category as u32)) != 0
@@ -590,31 +684,12 @@ impl<F: PlatformFault> FaultRegistry<F> {
         self.faults.lock(|cell| {
             cell.borrow()
                 .iter()
+                .map(|(f, _)| f)
                 .fold(None::<&F>, |worst, f| match worst {
                     Some(w) if w.severity() >= f.severity() => Some(w),
                     _ => Some(f),
                 })
                 .map_or(FaultCategory::None, PlatformFault::category)
-        })
-    }
-
-    /// Get a fault by category
-    pub fn get_by_category(&self, category: FaultCategory) -> Option<F> {
-        self.faults.lock(|cell| {
-            cell.borrow()
-                .iter()
-                .find(|f| f.category() == category)
-                .copied()
-        })
-    }
-
-    /// Get all faults as FaultInfo for protocol transmission
-    pub fn to_fault_info_vec(&self) -> Vec<FaultInfo, MAX_FAULTS> {
-        self.faults.lock(|cell| {
-            cell.borrow()
-                .iter()
-                .map(PlatformFault::to_fault_info)
-                .collect()
         })
     }
 
@@ -627,14 +702,36 @@ impl<F: PlatformFault> FaultRegistry<F> {
             let stored = cell.borrow();
             let total = stored.len() as u8;
             let mut faults = Vec::new();
-            for fault in stored.iter().take(MAX_FAULT_RESPONSE) {
-                let _ = faults.push(fault.to_fault_info());
+            for (fault, detail) in stored.iter().take(MAX_FAULT_RESPONSE) {
+                let _ = faults.push(FaultInfo {
+                    category: fault.category(),
+                    severity: fault.severity(),
+                    detail: *detail,
+                });
             }
             FaultSnapshot {
                 generation: self.generation.load(core::sync::atomic::Ordering::Relaxed),
                 faults,
                 total,
             }
+        })
+    }
+
+    /// One page of the fault history (`FaultRequest::History`): the
+    /// categories raised since boot, from `start` on.
+    pub fn history_page(&self, start: u8) -> FaultHistory {
+        self.history.lock(|history| {
+            let history = history.borrow();
+            let mut records = Vec::new();
+            let mut next = None;
+            for (index, record) in history.iter().enumerate().skip(usize::from(start)) {
+                let Some(record) = record else { continue };
+                if records.push(*record).is_err() {
+                    next = Some(index as u8);
+                    break;
+                }
+            }
+            FaultHistory { records, next }
         })
     }
 
@@ -648,26 +745,9 @@ impl<F: PlatformFault> FaultRegistry<F> {
         self.faults.lock(|cell| cell.borrow().len())
     }
 
-    /// Get a snapshot of all active faults
-    pub fn snapshot(&self) -> Vec<F, MAX_FAULTS> {
-        self.faults.lock(|cell| cell.borrow().clone())
-    }
-
-    /// Get the first fault (if any)
-    pub fn first(&self) -> Option<F> {
-        self.faults.lock(|cell| cell.borrow().first().copied())
-    }
-
     /// Wait for fault state to change
     pub async fn wait_for_change(&self) {
         self.changed.wait().await;
-    }
-
-    /// Execute a closure with access to the fault list
-    ///
-    /// Useful for complex operations that need to inspect multiple faults.
-    pub fn with_faults<R>(&self, f: impl FnOnce(&Vec<F, MAX_FAULTS>) -> R) -> R {
-        self.faults.lock(|cell| f(&cell.borrow()))
     }
 }
 
@@ -722,10 +802,80 @@ mod tests {
 
     #[test]
     fn fault_info_carries_severity() {
-        let info = FaultInfo::from_category(FaultCategory::HallError);
+        let info = FaultInfo::new(FaultCategory::HallError, FaultDetail::None);
         assert_eq!(info.severity, FaultSeverity::Warning);
-        let info = FaultInfo::new(FaultCategory::OverCurrent, "test");
+        let info = FaultInfo::new(FaultCategory::OverCurrent, FaultDetail::None);
         assert_eq!(info.severity, FaultSeverity::Kill);
+    }
+
+    /// The registry keeps the values a fault was raised with, and a history
+    /// of every category since boot that clearing does not erase.
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn faults_keep_their_values_and_history() {
+        use crate::units::volts;
+        let reg = FaultRegistry::<StandardFault>::new();
+        let high = FaultDetail::BusVoltage { vbus: volts(58.5) };
+        reg.set_with(StandardFault::OverVoltage, high);
+        assert_eq!(reg.snapshot_response().faults[0].detail, high);
+        reg.clear_all();
+        let higher = FaultDetail::BusVoltage { vbus: volts(61.0) };
+        reg.set_with(StandardFault::OverVoltage, higher);
+        reg.set(StandardFault::HallError(HallFaultKind::ErrorRate));
+        reg.clear_all();
+
+        let page = reg.history_page(0);
+        assert_eq!(page.next, None);
+        let ov = page
+            .records
+            .iter()
+            .find(|r| r.category == FaultCategory::OverVoltage)
+            .unwrap();
+        assert_eq!(
+            (ov.count, ov.first.detail, ov.last.detail),
+            (2, high, higher)
+        );
+        assert!(ov.first.generation < ov.last.generation);
+        let hall = page
+            .records
+            .iter()
+            .find(|r| r.category == FaultCategory::HallError)
+            .unwrap();
+        assert_eq!(
+            hall.last.detail,
+            FaultDetail::Hall(HallFaultKind::ErrorRate)
+        );
+    }
+
+    /// The largest history page fits one BLE frame (505 bytes with the
+    /// 24-byte Ergot header).
+    #[test]
+    fn a_full_history_page_fits_a_ble_frame() {
+        let worst = FaultOccurrence {
+            generation: u32::MAX,
+            detail: FaultDetail::Temperature {
+                sensor: TemperatureSensor::Motor,
+                temp_c_x10: Some(i16::MIN),
+            },
+        };
+        let mut page = FaultHistory {
+            records: Vec::new(),
+            next: Some(u8::MAX),
+        };
+        while page
+            .records
+            .push(FaultRecord {
+                category: FaultCategory::ObserverNonFinite,
+                count: u16::MAX,
+                first: worst,
+                last: worst,
+            })
+            .is_ok()
+        {}
+        let mut buf = [0u8; 512];
+        let response = crate::types::FaultResponse::History(page);
+        let len = postcard::to_slice(&response, &mut buf).unwrap().len();
+        assert!(len + 24 <= 505, "{len} bytes");
     }
 
     /// The fault topic wakes on `changed`: it must fire on a NEW fault and
@@ -741,9 +891,6 @@ mod tests {
         impl PlatformFault for TF {
             fn category(&self) -> FaultCategory {
                 FaultCategory::HallError
-            }
-            fn details(&self) -> String<128> {
-                String::new()
             }
         }
 
