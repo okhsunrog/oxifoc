@@ -10,19 +10,28 @@ use dap_rs::{
 use esp_hal::{
     clock,
     delay::Delay,
-    gpio::{AnyPin, Flex, InputConfig, Level, OutputConfig},
+    gpio::{AnyPin, Flex, InputConfig, OutputConfig, Pin},
+    peripherals::GPIO,
 };
 use riscv::register::mcycle;
 
 use super::{framing::PACKET_SIZE, packet::DEFAULT_CLOCK_HZ};
 
+/// The two probe pins. `Flex` configures them once as GPIOs; the bit-banger
+/// then drives them through the GPIO set, clear and input registers, which
+/// take a few cycles where a HAL call took dozens.
 pub struct Pins {
     clk: Flex<'static>,
     dio: Flex<'static>,
+    clk_mask: u32,
+    dio_mask: u32,
 }
 
 impl Pins {
     pub fn new(clk: AnyPin<'static>, dio: AnyPin<'static>) -> Self {
+        // Both probe pins sit in the first GPIO bank (GPIO4 and GPIO5).
+        let clk_mask = 1 << clk.number();
+        let dio_mask = 1 << dio.number();
         let mut clk = Flex::new(clk);
         let mut dio = Flex::new(dio);
         for pin in [&mut clk, &mut dio] {
@@ -32,19 +41,24 @@ impl Pins {
             pin.set_input_enable(true);
         }
         clk.set_low();
-        Self { clk, dio }
+        Self {
+            clk,
+            dio,
+            clk_mask,
+            dio_mask,
+        }
     }
 
     pub fn session<'p>(&'p mut self, clock: &'p Cell<u32>) -> Session<'p> {
         // SWCLK idles low until the client starts the SWD link.
         self.clk.set_low();
         let adapter = BitbangAdapter::new(
-            IoPin(None), // NRST is unavailable. Use the target's SYSRESETREQ.
-            IoPin(None),
-            IoPin(Some(&mut self.dio)),
-            IoPin(Some(&mut self.clk)),
-            IoPin(None),
-            SckDelay(clock),
+            IoPin::NONE, // NRST is unavailable. Use the target's SYSRESETREQ.
+            IoPin::NONE,
+            IoPin::new(&mut self.dio, self.dio_mask),
+            IoPin::new(&mut self.clk, self.clk_mask),
+            IoPin::NONE,
+            SckDelay::new(clock),
             &mut [],
         );
         Dap::new(adapter, NoLeds, Delay::new(), NoSwo, "2.1.0", PACKET_SIZE)
@@ -61,29 +75,66 @@ pub type Session<'p> = Dap<
     NoSwo,
 >;
 
-pub struct IoPin<'p>(Option<&'p mut Flex<'static>>);
+/// One pin of the bit-banger, or none (`mask` 0) for the lines this board
+/// does not wire. The `Flex` borrow keeps the pin configured as a GPIO.
+pub struct IoPin<'p> {
+    _pin: Option<&'p mut Flex<'static>>,
+    mask: u32,
+}
+
+impl<'p> IoPin<'p> {
+    const NONE: Self = Self {
+        _pin: None,
+        mask: 0,
+    };
+
+    fn new(pin: &'p mut Flex<'static>, mask: u32) -> Self {
+        Self {
+            _pin: Some(pin),
+            mask,
+        }
+    }
+}
 
 impl InputOutputPin for IoPin<'_> {
+    #[inline(always)]
     fn set_as_output(&mut self) {
-        if let Some(pin) = &mut self.0 {
-            pin.set_output_enable(true);
+        if self.mask != 0 {
+            // SAFETY: a set register: only this pin's bit is written.
+            GPIO::regs()
+                .enable_w1ts()
+                .write(|w| unsafe { w.bits(self.mask) });
         }
     }
 
+    #[inline(always)]
     fn set_high(&mut self, high: bool) {
-        if let Some(pin) = &mut self.0 {
-            pin.set_level(Level::from(high));
+        if self.mask == 0 {
+            return;
+        }
+        let gpio = GPIO::regs();
+        if high {
+            // SAFETY: a set register: only this pin's bit is written.
+            gpio.out_w1ts().write(|w| unsafe { w.bits(self.mask) });
+        } else {
+            // SAFETY: a clear register: only this pin's bit is written.
+            gpio.out_w1tc().write(|w| unsafe { w.bits(self.mask) });
         }
     }
 
+    #[inline(always)]
     fn set_as_input(&mut self) {
-        if let Some(pin) = &mut self.0 {
-            pin.set_output_enable(false);
+        if self.mask != 0 {
+            // SAFETY: a clear register: only this pin's bit is written.
+            GPIO::regs()
+                .enable_w1tc()
+                .write(|w| unsafe { w.bits(self.mask) });
         }
     }
 
+    #[inline(always)]
     fn is_high(&mut self) -> bool {
-        self.0.as_ref().is_none_or(|pin| pin.is_high())
+        self.mask == 0 || GPIO::regs().in_().read().bits() & self.mask != 0
     }
 }
 
@@ -94,7 +145,24 @@ impl Drop for IoPin<'_> {
     }
 }
 
-pub struct SckDelay<'p>(&'p Cell<u32>);
+/// Half-period timing against deadlines: each wait ends half a period after
+/// the previous one ended, so the pin accesses and the adapter's own work
+/// between two waits come out of the half-period instead of adding to it.
+/// A wait that finds its deadline passed (an interrupt, a slow stretch)
+/// starts the count again from now.
+pub struct SckDelay<'p> {
+    half_cycles: &'p Cell<u32>,
+    deadline: u32,
+}
+
+impl<'p> SckDelay<'p> {
+    fn new(half_cycles: &'p Cell<u32>) -> Self {
+        Self {
+            half_cycles,
+            deadline: mcycle::read() as u32,
+        }
+    }
+}
 
 pub fn half_cycles(hz: u32) -> u32 {
     clock::cpu_clock().as_hz().div_ceil(2 * hz)
@@ -115,11 +183,16 @@ impl DelayCycles for SckDelay<'_> {
     fn delay_cycles(&mut self, _cycles: u32) {
         // Apply a DAP_SWJ_Clock change to the next edge. The generic adapter
         // updates its own delay only when it processes a sequence command.
-        let start = mcycle::read();
-        let cycles = self.0.get() as usize;
-        while mcycle::read().wrapping_sub(start) < cycles {
+        let target = self.deadline.wrapping_add(self.half_cycles.get());
+        let now = mcycle::read() as u32;
+        if (now.wrapping_sub(target) as i32) >= 0 {
+            self.deadline = now;
+            return;
+        }
+        while ((mcycle::read() as u32).wrapping_sub(target) as i32) < 0 {
             core::hint::spin_loop();
         }
+        self.deadline = target;
     }
 }
 

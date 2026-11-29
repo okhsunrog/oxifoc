@@ -13,6 +13,7 @@ const MAX_PIN_WAIT_US: u32 = 1_000;
 
 pub const DEFAULT_CLOCK_HZ: u32 = 1_000_000;
 const MIN_CLOCK_HZ: u32 = 500_000;
+const MAX_CLOCK_HZ: u32 = 4_000_000;
 
 pub enum Action {
     Process(Command),
@@ -48,7 +49,7 @@ pub fn prepare(packet: &mut [u8]) -> Option<Action> {
             return Some(if hz < MIN_CLOCK_HZ {
                 Action::Reply(DAP_ERROR)
             } else {
-                Action::Clock(hz.min(DEFAULT_CLOCK_HZ))
+                Action::Clock(hz.min(MAX_CLOCK_HZ))
             });
         }
         Command::DAP_Delay => {
