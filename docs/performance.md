@@ -256,7 +256,7 @@ committed.
    keep up with native-rate capture, so both capture at 1 kHz.
 4. `scripts/isr_bench.sh ELF MANEUVER OUT` does steps 2–4: it flashes with
    `OXIFOC_MK5_PROBE` (a wired probe at 4 MHz SWD, retrying at 1 MHz, about
-   33 s; or the bridge's wireless probe `0000:0001:HOST`, about 150 s, which
+   33 s; or the bridge's wireless probe `tcp://cmsis-dap@HOST`, about 150 s, which
    it arms for the flash and disarms before the maneuver), resets, waits 5 s
    and runs the maneuver with the host CLI (`OXIFOC_HOST_CLI`, default
    `oxifoc-host-cli` on `PATH`; `OXIFOC_BRIDGE_SERIAL` selects the bridge).

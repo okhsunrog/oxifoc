@@ -42,7 +42,7 @@ pub fn run(runtime: &HostRuntime, action: ProbeAction, wait: Duration, json: boo
 
     match reply {
         ProbeResponse::Armed { ipv4, minutes } => {
-            let selector = format!("0000:0001:{}", Ipv4Addr::from(ipv4));
+            let selector = format!("tcp://cmsis-dap@{}", Ipv4Addr::from(ipv4));
             emit(
                 json,
                 json!({"armed": true, "minutes": minutes, "probe": selector}),

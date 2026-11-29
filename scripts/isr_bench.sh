@@ -11,9 +11,10 @@
 #
 # Environment (or a .env in the current directory):
 #   OXIFOC_MK5_PROBE      probe-rs selector of the MK5 probe: a wired probe, or
-#                         the bridge's wireless SWD probe (`0000:0001:HOST`),
-#                         which the script arms for the flash and disarms
-#                         before the maneuver
+#                         the bridge's wireless SWD probe
+#                         (`tcp://cmsis-dap@HOST`, or the older
+#                         `0000:0001:HOST`), which the script arms for the
+#                         flash and disarms before the maneuver
 #   OXIFOC_HOST_CLI       host CLI binary (default: oxifoc-host-cli on PATH,
 #                         else target/release/oxifoc-host-cli)
 #   OXIFOC_BRIDGE_SERIAL  serial port of the bridge, if several are attached
@@ -22,7 +23,7 @@
 # Summarise with scripts/isr_windows.py OUT.json...
 set -euo pipefail
 if [ $# -ne 3 ]; then
-    sed -n '2,21p' "$0" >&2
+    sed -n '2,22p' "$0" >&2
     exit 2
 fi
 elf=$1 maneuver=$2 out=$3
@@ -36,7 +37,7 @@ chip=STM32F405RGTx
 probe=()
 if [ -n "${OXIFOC_MK5_PROBE:-}" ]; then probe=(--probe "$OXIFOC_MK5_PROBE"); fi
 wireless=0
-case "${OXIFOC_MK5_PROBE:-}" in 0000:0001:*) wireless=1; probe+=(--protocol swd) ;; esac
+case "${OXIFOC_MK5_PROBE:-}" in tcp://* | 0000:0001:*) wireless=1; probe+=(--protocol swd) ;; esac
 cli=${OXIFOC_HOST_CLI:-}
 if [ -z "$cli" ]; then
     cli=$(command -v oxifoc-host-cli || echo target/release/oxifoc-host-cli)

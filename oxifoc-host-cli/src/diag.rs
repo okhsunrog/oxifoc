@@ -31,6 +31,15 @@ pub enum DiagAction {
     },
     /// Sensorless start counters and the trace of the last start
     Startup,
+    /// Time round trips to the controller and to the bridge in turn; print the slow ones
+    Latency {
+        /// How long to measure
+        #[arg(long, default_value_t = 30)]
+        seconds: u64,
+        /// Round trips slower than this are printed, ms
+        #[arg(long, default_value_t = 50)]
+        slow_ms: u64,
+    },
     /// The last panic/HardFault record (kept across resets until cleared)
     Crash {
         /// Forget the record after printing it
@@ -65,6 +74,42 @@ pub fn run(runtime: &HostRuntime, action: DiagAction, json: bool) -> Result<()> 
             if clear_crash && crash.is_some() {
                 ops::clear_bridge_crash(&runtime.cmd_tx)?;
             }
+        }
+        DiagAction::Latency { seconds, slow_ms } => {
+            let start = Instant::now();
+            let deadline = start + Duration::from_secs(seconds);
+            let slow = Duration::from_millis(slow_ms);
+            let mut worst = [Duration::ZERO; 2];
+            let mut count = [0u32; 2];
+            while Instant::now() < deadline {
+                for (side, name) in ["controller", "bridge"].into_iter().enumerate() {
+                    let sent = Instant::now();
+                    let result = if side == 0 {
+                        ops::summary(&runtime.cmd_tx).map(|_| ())
+                    } else {
+                        ops::bridge(&runtime.cmd_tx).map(|_| ())
+                    };
+                    let took = sent.elapsed();
+                    count[side] += 1;
+                    worst[side] = worst[side].max(took);
+                    if took > slow || result.is_err() {
+                        println!(
+                            "{:8.3}s {name:10} {:7.1} ms{}",
+                            (sent - start).as_secs_f64(),
+                            took.as_secs_f64() * 1e3,
+                            result.err().map_or_else(String::new, |e| format!(" {e:#}"))
+                        );
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            println!(
+                "controller: {} round trips, worst {:.1} ms; bridge: {}, worst {:.1} ms",
+                count[0],
+                worst[0].as_secs_f64() * 1e3,
+                count[1],
+                worst[1].as_secs_f64() * 1e3
+            );
         }
         DiagAction::Startup => {
             let startup = ops::startup(&runtime.cmd_tx)?;
@@ -281,6 +326,18 @@ fn format_bridge(b: &BridgeDiag) -> String {
         b.relay.missed,
         b.relay.dropped,
         b.relay.busy_us,
+    ));
+    out.push_str(&format!(
+        "\nsched: max_late={}us late>20ms={} >100ms={} >500ms={} | \
+         dap: commands={} busy={}us max={}us (cmd {:#04x})",
+        b.sched.max_late_us,
+        b.sched.late_over_20ms,
+        b.sched.late_over_100ms,
+        b.sched.late_over_500ms,
+        b.sched.dap_commands,
+        b.sched.dap_busy_us,
+        b.sched.dap_max_us,
+        b.sched.dap_max_command,
     ));
     out
 }

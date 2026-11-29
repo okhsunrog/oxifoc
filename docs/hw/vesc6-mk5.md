@@ -361,11 +361,24 @@ wired probe on the same pads while the wireless probe is idle. Use one
 probe at a time. The STM32 resets through SYSRESETREQ over SWD. NRST is
 unavailable for connect-under-reset.
 
-**Stop the motor before arming and keep it stopped throughout the session.**
-Halting the CPU can interrupt motor control. Disarming or losing the
-connection releases the pins and can leave the target halted. Reset the
-controller before returning it to service. A future bridge may check the
-controller's motor state over ergot before arming.
+**Arm with the motor stopped.** RTT can then be read while the motor runs,
+if nothing halts the core. `probe-rs attach` built from the
+[fork's `integration` branch](https://github.com/okhsunrog/probe-rs/tree/integration)
+leaves a Cortex-M running. Released probe-rs and upstream master halt it
+twice:
+- when they set the vector catches;
+- when the session ends and they clear breakpoints.
+
+Over this probe each halt takes most of a second. The flags
+`--no-catch-hardfault --no-catch-reset --no-catch-svc --no-catch-hlt`
+avoid the first halt, but nothing avoids the second. A debugger, a
+breakpoint, a download or `probe-rs reset` halts the core on purpose.
+While it is halted, the bridge floats: boot sets `DBG_TIM1_STOP`, which
+disables the TIM1 outputs as MOE=0 does. After it runs again, the deadman
+stops the motor. On the bench a 2.3 s halt at 60 erad/s read all six gate
+inputs low and the TIM1 counter frozen, and the run ended in a deadman stop.
+Disarming or losing the connection releases the pins and can leave the
+target halted. Reset the controller before returning it to service.
 
 1. Put the Wi-Fi station credentials in the git-ignored `.env` as
    described in the [bridge README](../../oxifoc-bridge/README.md). Run
@@ -378,11 +391,12 @@ controller's motor state over ergot before arming.
    ```
 
 3. Use probe-rs from git master until a release contains
-   [PR #4499](https://github.com/probe-rs/probe-rs/pull/4499). Port 4441 is
+   [PR #4499](https://github.com/probe-rs/probe-rs/pull/4499), or from the
+   fork's `integration` branch to attach while the motor runs. Port 4441 is
    implicit. In the example, replace the address with the one from step 2.
 
    ```sh
-   probe=0000:0001:192.0.2.10
+   probe=tcp://cmsis-dap@192.0.2.10
    elf=oxifoc-f405/target/vesc6-mk5/thumbv7em-none-eabihf/release/oxifoc-f405
    probe-rs info --verbose --probe "$probe" --protocol swd --speed 1000
    export PROBE_RS_PROBE="$probe" PROBE_RS_CHIP=STM32F405RGTx

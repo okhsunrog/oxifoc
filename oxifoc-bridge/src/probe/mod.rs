@@ -172,7 +172,12 @@ async fn session(socket: &mut TcpSocket<'_>, pins: &mut Pins) {
         let response = &mut frame[HEADER_LEN..];
         let response_len = match action {
             Action::Process(command) => {
+                let started = Instant::now();
                 let len = dap.process_command(request, response);
+                crate::diag::note_dap_command(
+                    request[0],
+                    started.elapsed().as_micros().min(u64::from(u32::MAX)) as u32,
+                );
                 packet::mask_capabilities(command, request, response);
                 len
             }

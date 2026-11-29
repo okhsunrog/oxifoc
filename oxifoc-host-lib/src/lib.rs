@@ -940,23 +940,37 @@ where
                         let Some(cmd) = cmd else { break };
                         // The bridge serves and authorizes pairing itself, so
                         // it needs only the link, not a verified controller.
+                        // Requests that only read, or that the bridge serves,
+                        // run beside this loop: awaiting a slow reply here held
+                        // the affirm tick back past the device's deadman (a
+                        // diag poll during a run, while a debugger loaded the
+                        // controller's link).
                         let cmd = match cmd {
                             HostCommand::Pairing(req, reply) => {
-                                let _ = reply.send(
-                                    bridge_request::<oxifoc_core::icd::PairingEndpoint, _>(&stack, &req)
-                                        .await,
-                                );
+                                let stack = stack.clone();
+                                tokio::spawn(async move {
+                                    let _ = reply.send(
+                                        bridge_request::<oxifoc_core::icd::PairingEndpoint, _>(&stack, &req)
+                                            .await,
+                                    );
+                                });
                                 continue;
                             }
                             HostCommand::BridgeDiag(req, reply) => {
-                                let _ = reply.send(
-                                    bridge_request::<oxifoc_core::icd::BridgeDiagEndpoint, _>(&stack, &req)
-                                        .await,
-                                );
+                                let stack = stack.clone();
+                                tokio::spawn(async move {
+                                    let _ = reply.send(
+                                        bridge_request::<oxifoc_core::icd::BridgeDiagEndpoint, _>(&stack, &req)
+                                            .await,
+                                    );
+                                });
                                 continue;
                             }
                             HostCommand::RawRecord(target, req, reply) => {
-                                let _ = reply.send(ops::recording::request_on_link(&stack, target, &req).await);
+                                let stack = stack.clone();
+                                tokio::spawn(async move {
+                                    let _ = reply.send(ops::recording::request_on_link(&stack, target, &req).await);
+                                });
                                 continue;
                             }
                             HostCommand::BridgeOta(target, req, reply) => {
@@ -964,7 +978,21 @@ where
                                 continue;
                             }
                             HostCommand::SwdProbe(req, reply) => {
-                                let _ = reply.send(ops::swd_probe::request_on_link(&stack, &req).await);
+                                let stack = stack.clone();
+                                tokio::spawn(async move {
+                                    let _ = reply.send(ops::swd_probe::request_on_link(&stack, &req).await);
+                                });
+                                continue;
+                            }
+                            cmd @ HostCommand::Diag(..) if connected.load(Ordering::Relaxed) => {
+                                let stack = stack.clone();
+                                let fast_hz_flag = fast_hz_flag.clone();
+                                let raw_telemetry = raw_telemetry.clone();
+                                let addr = unpack_addr(device_addr.load(Ordering::Relaxed));
+                                tokio::spawn(async move {
+                                    handle_non_motor_command(&stack, cmd, &fast_hz_flag, addr, &raw_telemetry)
+                                        .await;
+                                });
                                 continue;
                             }
                             cmd => cmd,

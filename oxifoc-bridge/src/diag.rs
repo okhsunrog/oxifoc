@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use oxifoc_core::icd::BridgeDiagEndpoint;
 use oxifoc_core::types::diag::{
-    BleLinkDiag, BridgeDiag, BridgeDiagRequest, BridgeDiagResponse, HeapDiag, RelayDiag,
+    BleLinkDiag, BridgeDiag, BridgeDiagRequest, BridgeDiagResponse, HeapDiag, RelayDiag, SchedDiag,
     SpiLinkDiag, UsbLinkDiag, WifiLinkDiag,
 };
 
@@ -94,6 +94,53 @@ fn snapshot() -> BridgeDiag {
             dropped: load(&relay::DROPPED),
             busy_us: load(&relay::BUSY_US),
         },
+        sched: SchedDiag {
+            max_late_us: load(&SCHED_MAX_LATE_US),
+            late_over_20ms: load(&SCHED_LATE[0]),
+            late_over_100ms: load(&SCHED_LATE[1]),
+            late_over_500ms: load(&SCHED_LATE[2]),
+            dap_commands: load(&DAP_COMMANDS),
+            dap_busy_us: load(&DAP_BUSY_US),
+            dap_max_us: load(&DAP_MAX_US),
+            dap_max_command: DAP_MAX_COMMAND.load(Ordering::Relaxed),
+        },
+    }
+}
+
+pub static SCHED_MAX_LATE_US: AtomicU32 = AtomicU32::new(0);
+/// Wake-ups later than each of [`SCHED_LATE_BOUNDS_US`].
+pub static SCHED_LATE: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+const SCHED_LATE_BOUNDS_US: [u32; 3] = [20_000, 100_000, 500_000];
+pub static DAP_COMMANDS: AtomicU32 = AtomicU32::new(0);
+pub static DAP_BUSY_US: AtomicU32 = AtomicU32::new(0);
+pub static DAP_MAX_US: AtomicU32 = AtomicU32::new(0);
+pub static DAP_MAX_COMMAND: AtomicU8 = AtomicU8::new(0);
+
+/// Record one CMSIS-DAP command that ran for `us`.
+pub fn note_dap_command(command: u8, us: u32) {
+    DAP_COMMANDS.fetch_add(1, Ordering::Relaxed);
+    DAP_BUSY_US.fetch_add(us, Ordering::Relaxed);
+    if us > DAP_MAX_US.fetch_max(us, Ordering::Relaxed) {
+        DAP_MAX_COMMAND.store(command, Ordering::Relaxed);
+    }
+}
+
+/// Wake every 10 ms at the top task priority and record how late.
+#[embassy_executor::task]
+pub async fn sched_watch() {
+    const PERIOD: embassy_time::Duration = embassy_time::Duration::from_millis(10);
+    let mut due = embassy_time::Instant::now() + PERIOD;
+    loop {
+        embassy_time::Timer::at(due).await;
+        let now = embassy_time::Instant::now();
+        let late = now.saturating_duration_since(due).as_micros() as u32;
+        SCHED_MAX_LATE_US.fetch_max(late, Ordering::Relaxed);
+        for (count, bound) in SCHED_LATE.iter().zip(SCHED_LATE_BOUNDS_US) {
+            if late > bound {
+                count.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        due = now + PERIOD;
     }
 }
 

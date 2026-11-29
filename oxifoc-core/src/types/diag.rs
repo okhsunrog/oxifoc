@@ -325,6 +325,26 @@ pub struct BridgeDiag {
     pub wifi: WifiLinkDiag,
     pub heap: HeapDiag,
     pub relay: RelayDiag,
+    pub sched: SchedDiag,
+}
+
+/// How promptly the bridge's thread executor runs its tasks, and what the
+/// wireless SWD probe costs it. Maxima are since boot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct SchedDiag {
+    /// Longest a top-priority task woke after its 10 ms timer was due, µs.
+    pub max_late_us: u32,
+    /// Its wake-ups more than 20, 100 and 500 ms late.
+    pub late_over_20ms: u32,
+    pub late_over_100ms: u32,
+    pub late_over_500ms: u32,
+    /// CMSIS-DAP commands the probe ran, and the time they took in total.
+    pub dap_commands: u32,
+    pub dap_busy_us: u32,
+    /// The longest one, µs, and its command id.
+    pub dap_max_us: u32,
+    pub dap_max_command: u8,
 }
 
 pub const BRIDGE_BLE_LINKS: usize = 2;
@@ -582,6 +602,16 @@ mod tests {
                 missed: u32::MAX,
                 dropped: u32::MAX,
                 busy_us: u32::MAX,
+            },
+            sched: SchedDiag {
+                max_late_us: u32::MAX,
+                late_over_20ms: u32::MAX,
+                late_over_100ms: u32::MAX,
+                late_over_500ms: u32::MAX,
+                dap_commands: u32::MAX,
+                dap_busy_us: u32::MAX,
+                dap_max_us: u32::MAX,
+                dap_max_command: u8::MAX,
             },
         };
         let mut buf = [0u8; 512];

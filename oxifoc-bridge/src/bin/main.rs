@@ -102,6 +102,11 @@ async fn main(spawner: Spawner) -> ! {
     static STACK: static_cell::StaticCell<transport::Stack> = static_cell::StaticCell::new();
     let stack = STACK.init(NetStack::new_with_profile(router));
     spawner.spawn(bridge_logs::forward(stack).expect("bridge log task is spawned once"));
+    spawn_bridge_task(
+        spawner,
+        oxifoc_bridge::diag::sched_watch().expect("scheduler watch task is spawned once"),
+        LINK,
+    );
     let spi_ident = transport::register(stack, spi_sink)
         .expect("SPI interface slot must be available at startup");
     let usb_ident = transport::register(
