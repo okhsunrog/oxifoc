@@ -50,6 +50,7 @@ mod observer;
 mod provider;
 mod source;
 mod startup;
+mod startup_trace;
 
 pub use manager::{HallHealth, OpenLoopOverride, PhaseFault, PhaseManager};
 pub use observer::{

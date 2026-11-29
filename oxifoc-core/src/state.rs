@@ -1539,8 +1539,13 @@ where
     let board = prepared_board.board();
     driver.set_vbus(vbus);
     let check_deadman = driver.deadman_check_due();
-    if check_deadman && driver.phase_mut().service() {
-        report_observer_restart(fault_registry);
+    if check_deadman {
+        if driver.phase_mut().service() {
+            report_observer_restart(fault_registry);
+        }
+        driver
+            .phase_mut()
+            .publish_startup_diag(crate::runtime::diag::set_startup);
     }
 
     let prof_t0 = isr_prof::now();

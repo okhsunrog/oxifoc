@@ -63,19 +63,6 @@ pub static DISSIPATIVE_SOLVE: AtomicU32 = AtomicU32::new(0);
 /// Startup confirmation probe, before processing its result.
 #[cfg(feature = "isr-profiling")]
 pub static STARTUP_CONFIRM: AtomicU32 = AtomicU32::new(0);
-/// Warning emitted when a startup confirmation reseeds the observer.
-#[cfg(feature = "isr-profiling")]
-pub static STARTUP_LOG: AtomicU32 = AtomicU32::new(0);
-/// Finite-run event totals, retained through the periodic profiling reset.
-#[cfg(feature = "isr-profiling")]
-#[unsafe(no_mangle)]
-pub static BENCH_STARTUP_LOG_EVENTS: AtomicU32 = AtomicU32::new(0);
-#[cfg(feature = "isr-profiling")]
-#[unsafe(no_mangle)]
-pub static BENCH_STARTUP_LOG_CYCLES: AtomicU32 = AtomicU32::new(0);
-#[cfg(feature = "isr-profiling")]
-#[unsafe(no_mangle)]
-pub static BENCH_STARTUP_LOG_MAX: AtomicU32 = AtomicU32::new(0);
 /// Observer reseed after a startup confirmation.
 #[cfg(feature = "isr-profiling")]
 pub static STARTUP_SEED: AtomicU32 = AtomicU32::new(0);
@@ -118,8 +105,6 @@ pub enum Section {
     #[cfg(feature = "isr-profiling")]
     StartupConfirm,
     #[cfg(feature = "isr-profiling")]
-    StartupLog,
-    #[cfg(feature = "isr-profiling")]
     StartupSeed,
     // Keep last: adding a section above this also grows Snapshot's array.
     ObserverTail,
@@ -157,8 +142,6 @@ impl Snapshot {
             &DISSIPATIVE_SOLVE,
             #[cfg(feature = "isr-profiling")]
             &STARTUP_CONFIRM,
-            #[cfg(feature = "isr-profiling")]
-            &STARTUP_LOG,
             #[cfg(feature = "isr-profiling")]
             &STARTUP_SEED,
             &OBS_TAIL,

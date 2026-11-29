@@ -10,6 +10,7 @@ use crate::foc::phase::observer::Observer;
 use crate::foc::phase::provider::PhaseOutput;
 use crate::foc::phase::source::PhaseSource;
 use crate::foc::phase::startup::SensorlessStartup;
+use crate::foc::phase::startup_trace::StartupRecorder;
 use crate::foc::sensors::AngleSensor;
 use crate::foc::sensors::NoSensor;
 use crate::foc::trig::SinCos;
@@ -55,7 +56,7 @@ impl PhaseManager<NoSensor, NoSensor> {
             #[cfg(feature = "hfi")]
             hfi_was_active: false,
             bemf_proxy: ElectricPotential::ZERO,
-            hold_trace_ticks: 0,
+            startup_trace: StartupRecorder::default(),
             faults: HeaplessVec::new(),
         }
     }
@@ -96,7 +97,7 @@ impl<H: AngleSensor> PhaseManager<H, NoSensor> {
             #[cfg(feature = "hfi")]
             hfi_was_active: false,
             bemf_proxy: ElectricPotential::ZERO,
-            hold_trace_ticks: 0,
+            startup_trace: StartupRecorder::default(),
             faults: HeaplessVec::new(),
         }
     }
@@ -135,7 +136,7 @@ impl<H: AngleSensor> PhaseManager<H, NoSensor> {
             #[cfg(feature = "hfi")]
             hfi_was_active: self.hfi_was_active,
             bemf_proxy: self.bemf_proxy,
-            hold_trace_ticks: self.hold_trace_ticks,
+            startup_trace: self.startup_trace,
             faults: self.faults,
         }
     }
@@ -177,7 +178,7 @@ impl<H: AngleSensor, E: AngleSensor, S: SinCos> PhaseManager<H, E, S> {
             #[cfg(feature = "hfi")]
             hfi_was_active: self.hfi_was_active,
             bemf_proxy: self.bemf_proxy,
-            hold_trace_ticks: self.hold_trace_ticks,
+            startup_trace: self.startup_trace,
             faults: self.faults,
         }
     }
@@ -218,7 +219,7 @@ impl<E: AngleSensor> PhaseManager<NoSensor, E> {
             #[cfg(feature = "hfi")]
             hfi_was_active: false,
             bemf_proxy: ElectricPotential::ZERO,
-            hold_trace_ticks: 0,
+            startup_trace: StartupRecorder::default(),
             faults: HeaplessVec::new(),
         }
     }

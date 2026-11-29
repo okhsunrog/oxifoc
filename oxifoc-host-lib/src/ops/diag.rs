@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, bail};
 use oxifoc_core::types::diag::{
     BridgeDiag, BridgeDiagRequest, BridgeDiagResponse, CrashRecord, DiagRequest, DiagResponse,
-    DiagSummary, IsrWindow,
+    DiagSummary, IsrWindow, StartupDiag,
 };
 
 use crate::{CommandSender, HostCommand};
@@ -63,6 +63,14 @@ pub fn crash(cmd: &CommandSender) -> Result<Option<CrashRecord>> {
     match request(cmd, DiagRequest::Crash)? {
         DiagResponse::Crash(record) => Ok(record),
         other => bail!("device answered {other:?} to a crash request"),
+    }
+}
+
+/// Sensorless start counters and the trace of the last start.
+pub fn startup(cmd: &CommandSender) -> Result<StartupDiag> {
+    match request(cmd, DiagRequest::Startup)? {
+        DiagResponse::Startup(startup) => Ok(startup),
+        other => bail!("device answered {other:?} to a startup request"),
     }
 }
 

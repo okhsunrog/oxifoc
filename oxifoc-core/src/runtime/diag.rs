@@ -12,13 +12,14 @@ use ergot::net_stack::{NetStackHandle, endpoints::Endpoints};
 
 use crate::icd::DiagEndpoint;
 use crate::types::diag::{
-    CrashRecord, DiagRequest, DiagResponse, DiagSummary, IsrWindow, ResetFlags,
+    CrashRecord, DiagRequest, DiagResponse, DiagSummary, IsrWindow, ResetFlags, StartupDiag,
 };
 
 struct Store {
     summary: DiagSummary,
     last_window: Option<IsrWindow>,
     crash: Option<CrashRecord>,
+    startup: StartupDiag,
     /// Erases the platform's surviving copy of the crash record.
     clear_crash: Option<fn()>,
 }
@@ -48,6 +49,19 @@ static STORE: Mutex<RefCell<Store>> = Mutex::new(RefCell::new(Store {
     },
     last_window: None,
     crash: None,
+    startup: StartupDiag {
+        counters: crate::types::diag::StartupCounters {
+            starts: 0,
+            skipped: 0,
+            caught_spinning: 0,
+            probes: 0,
+            confirmed: 0,
+            unconfirmed: 0,
+            seeded: 0,
+            recycles: 0,
+        },
+        last: None,
+    },
     clear_crash: None,
 }));
 
@@ -59,6 +73,12 @@ pub fn set_crash(crash: Option<CrashRecord>, clear: fn()) {
         store.crash = crash;
         store.clear_crash = Some(clear);
     });
+}
+
+/// Take the sensorless start sequencer's latest counters and trace (the
+/// control ISR, when they changed).
+pub fn set_startup(startup: StartupDiag) {
+    critical_section::with(|cs| STORE.borrow(cs).borrow_mut().startup = startup);
 }
 
 /// Record the reset cause read at boot.
@@ -91,6 +111,7 @@ fn respond(request: DiagRequest, boot_epoch: u64) -> DiagResponse {
                 .last_window
                 .map_or(DiagResponse::Unavailable, DiagResponse::IsrWindow),
             DiagRequest::Crash => DiagResponse::Crash(store.crash.clone()),
+            DiagRequest::Startup => DiagResponse::Startup(store.startup.clone()),
             DiagRequest::ClearCrash => {
                 drop(store);
                 let mut store = STORE.borrow(cs).borrow_mut();

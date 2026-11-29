@@ -260,6 +260,11 @@ pub trait PhaseProvider {
         false
     }
 
+    /// Hand the sensorless start counters and last-start trace to
+    /// `publish` when they changed since the last call (`req/diag`).
+    /// Default: nothing to report.
+    fn publish_startup_diag(&mut self, _publish: fn(crate::types::diag::StartupDiag)) {}
+
     /// Back-EMF observer internals for diagnostics (the F405 Hall-edge
     /// recorder): `(phase_pll, phase_raw, velocity_pll, readiness_phase_err)`.
     /// Default: none (providers without an observer).

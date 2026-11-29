@@ -90,6 +90,33 @@ version must be converted first: rename the fields and write unset values as
 so restore a commissioned drive by commissioning it again if that record
 matters.
 
+## Diagnose a sensorless start
+
+The start sequencer keeps counters since boot and a trace of the last start,
+readable without a debug probe:
+
+```sh
+just cli-bridge diag startup           # --json for scripts
+```
+
+```text
+starts=1 skipped=0 caught_spinning=0 probes=1 (confirmed=1 unconfirmed=0 seeded=0) recycles=0
+start #1 dir=+1 angle0=0.955 now=Inactive
+    0.001s Deadshort -> Ramp vel=0.0 observer_vel=0.1 |i|=0.57 A
+    0.542s Ramp -> Confirm vel=102.3 observer_vel=180.2 |i|=2.27 A
+    0.543s probe confirmed: vel=301.0 angle=4.492 vs observer vel=181.2 angle=4.335 emf=(1.256, -0.303) V
+```
+
+The trace keeps the last 12 events of the start: phase changes with the
+open-loop and observer velocities and the measured current, a rotor caught
+spinning by the deadshort probe, each handoff-confirm probe against the
+observer's claim, give-up recycles, and a sample about every half second
+while the hold waits for the observer. A start that churns shows growing
+`unconfirmed` and `recycles` counts and `Holding` samples whose observer
+velocity or confidence never settles. `skipped` counts drives engaged while
+the observer already tracked. Velocities are electrical rad/s, angles
+electrical radians, times since the start began.
+
 See the [firmware session design](notes/motor-setup-wizard.md) for the
 operation contract and the [observer tuning note](notes/hall-observer-tuning.md)
 for the MK5 crossover baseline.

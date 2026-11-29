@@ -732,6 +732,8 @@ pub struct TelemetryConfigAck {
 /// `FaultInfo.details: String<128>` becomes `detail: FaultDetail` (typed
 /// values; clients format them), and `FaultRequest::History` pages the
 /// per-category history since boot.
+/// `DiagRequest::Startup` answers the sensorless start counters and the
+/// trace of the last start (`StartupDiag`).
 pub const ICD_PROTO_VERSION: u16 = 24;
 
 /// Current feedback and host enrichment use all three measured shunts.

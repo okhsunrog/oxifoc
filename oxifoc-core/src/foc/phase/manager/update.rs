@@ -18,12 +18,57 @@ use crate::foc::wrap_angle;
 use crate::isr_prof;
 #[cfg(feature = "storage")]
 use crate::storage::HallTuningConfig;
+use crate::types::diag::{ProbeResult, StartupDiag, StartupEventKind};
 use crate::units::{
     AngleRepr, ConstZero, ElectricCurrent, ElectricPotential, ElectricalAngle,
     ElectricalAngularVelocity, ElectricalResistance, Inductance, MagneticFlux, Sign, Time,
 };
 
 impl<H: AngleSensor, E: AngleSensor, S: SinCos> PhaseManager<H, E, S> {
+    // Startup trace records, out of line like the recorder itself.
+
+    #[inline(never)]
+    fn record_phase_with(
+        &mut self,
+        from: StartupPhase,
+        to: StartupPhase,
+        velocity: ElectricalAngularVelocity,
+        current: ElectricCurrent,
+    ) {
+        let observer_velocity = self.observer.velocity().map_or(0.0, |v| v.value);
+        self.startup_trace.record(StartupEventKind::Phase {
+            from,
+            to,
+            velocity: velocity.value,
+            observer_velocity,
+            current: current.value,
+        });
+    }
+
+    #[inline(never)]
+    fn record_probe(&mut self, result: ProbeResult, claim: PhaseOutput) {
+        let probe = self.startup.last_probe();
+        self.startup_trace.record(StartupEventKind::Probe {
+            result,
+            velocity: probe.velocity.value,
+            angle: probe.angle.value,
+            claim_velocity: claim.velocity.value,
+            claim_angle: claim.angle.value,
+            emf: [probe.emf_alpha.value, probe.emf_beta.value],
+        });
+    }
+
+    #[inline(never)]
+    fn record_holding(&mut self, velocity: ElectricalAngularVelocity) {
+        let observer_velocity = self.observer.velocity().map_or(0.0, |v| v.value);
+        self.startup_trace.record(StartupEventKind::Holding {
+            velocity: velocity.value,
+            observer_velocity,
+            observer_ready: self.observer.is_ready(),
+            confidence: self.observer.confidence(),
+        });
+    }
+
     #[inline(never)]
     fn angle_trustworthy_other(&self) -> bool {
         match self.source {
@@ -418,20 +463,11 @@ impl<H: AngleSensor, E: AngleSensor, S: SinCos> PhaseProvider for PhaseManager<H
         // handoff speed (it keeps running on commanded-v + measured-i the
         // whole time, so by handoff its angle is the true rotor angle).
         let prof_t0 = isr_prof::now();
-        // Startup-log rate limit (see startup.rs LOG_TOKENS_PER_WINDOW):
-        // tick the window every cycle; when frames were dropped, one
-        // summary frame per window keeps the churn visible.
-        let log_suppressed = self.startup.log_tick(input.dt);
-        if log_suppressed > 0 {
-            warn!(
-                "startup: {} log frames suppressed (restart churn)",
-                log_suppressed
-            );
-        }
         if self.startup.is_active() && self.startup.phase() != StartupPhase::Deadshort {
             self.tracker.startup_tracking = true;
         }
         if self.startup.is_active() {
+            self.startup_trace.advance(input.dt.value);
             let phase_before = self.startup.phase();
             if phase_before == StartupPhase::Deadshort {
                 // Flying-restart probe: the driver holds the bridge at zero
@@ -443,12 +479,10 @@ impl<H: AngleSensor, E: AngleSensor, S: SinCos> PhaseProvider for PhaseManager<H
                     self.startup
                         .feed_deadshort(input.i_alpha, input.i_beta, input.dt, r, l, lambda)
                 {
-                    if self.startup.log_allow() {
-                        info!(
-                            "startup: deadshort caught spinning rotor (angle={:?} vel={:?}), seeding observer",
-                            angle, velocity
-                        );
-                    }
+                    self.startup_trace.record(StartupEventKind::CaughtSpinning {
+                        angle: angle.value,
+                        velocity: velocity.value,
+                    });
                     // The probe measured the rotor at this sample; the
                     // observer's phase lives one period ahead.
                     self.observer
@@ -457,8 +491,16 @@ impl<H: AngleSensor, E: AngleSensor, S: SinCos> PhaseProvider for PhaseManager<H
                     // a cold-start acquisition. Seed its frame directly.
                     self.tracker.startup_tracking = false;
                     self.tracker.active = false;
-                } else if self.startup.phase() == StartupPhase::Ramp && self.startup.log_allow() {
-                    info!("startup: deadshort saw standstill, ramp cold start");
+                } else if self.startup.phase() != StartupPhase::Deadshort {
+                    // Standstill: on to the ramp cold start.
+                    let i_mag = (input.i_alpha * input.i_alpha + input.i_beta * input.i_beta)
+                        .sqrt_with(sqrtf);
+                    self.record_phase_with(
+                        phase_before,
+                        self.startup.phase(),
+                        self.startup.velocity(),
+                        i_mag,
+                    );
                 }
             } else if phase_before == StartupPhase::Confirm {
                 // Handoff-confirm probe: bridge shorted, the measured
@@ -492,61 +534,26 @@ impl<H: AngleSensor, E: AngleSensor, S: SinCos> PhaseProvider for PhaseManager<H
                 );
                 #[cfg(feature = "isr-profiling")]
                 isr_prof::add(&isr_prof::STARTUP_CONFIRM, confirm_start, isr_prof::now());
-                match confirm {
-                    ConfirmResult::Confirmed { velocity } => {
-                        if self.startup.log_allow() {
-                            info!(
-                                "startup: handoff confirmed by probe (probe_vel={:?} observer_vel={:?})",
-                                velocity, obs_vel
-                            );
-                        }
-                    }
-                    ConfirmResult::Unconfirmed { velocity } => {
-                        if self.startup.log_allow() {
-                            info!(
-                                "startup: handoff unconfirmed (probe_vel={:?} observer_vel={:?}), \
-                                 holding for retry",
-                                velocity, obs_vel
-                            );
-                        }
-                    }
-                    ConfirmResult::SeedAndHandoff { angle, velocity } => {
-                        // The probe measured a real spinning rotor on
-                        // CONFIRM_SEED_PROBES consecutive tries while the
-                        // observer's claim kept diverging (hold-ratchet):
-                        // trust the measurement, reseed the observer from
-                        // it — same as the deadshort catch.
-                        if self.startup.log_allow() {
-                            #[cfg(feature = "isr-profiling")]
-                            let log_start = isr_prof::now();
-                            warn!(
-                                "startup: observer diverged from probed rotor \
-                                 (probe_vel={:?} observer_vel={:?}), seeding observer from probe",
-                                velocity, obs_vel
-                            );
-                            #[cfg(feature = "isr-profiling")]
-                            let log_end = isr_prof::now();
-                            #[cfg(feature = "isr-profiling")]
-                            isr_prof::add(&isr_prof::STARTUP_LOG, log_start, log_end);
-                            #[cfg(feature = "isr-profiling")]
-                            {
-                                use core::sync::atomic::Ordering;
-                                let elapsed = log_end.wrapping_sub(log_start);
-                                isr_prof::BENCH_STARTUP_LOG_EVENTS.fetch_add(1, Ordering::Relaxed);
-                                isr_prof::BENCH_STARTUP_LOG_CYCLES
-                                    .fetch_add(elapsed, Ordering::Relaxed);
-                                isr_prof::BENCH_STARTUP_LOG_MAX
-                                    .fetch_max(elapsed, Ordering::Relaxed);
-                            }
-                        }
-                        #[cfg(feature = "isr-profiling")]
-                        let seed_start = isr_prof::now();
-                        self.observer
-                            .seed(wrap_angle(angle + velocity * input.dt), velocity);
-                        #[cfg(feature = "isr-profiling")]
-                        isr_prof::add(&isr_prof::STARTUP_SEED, seed_start, isr_prof::now());
-                    }
-                    ConfirmResult::Probing => {}
+                if let Some(result) = match confirm {
+                    ConfirmResult::Probing => None,
+                    ConfirmResult::Confirmed { .. } => Some(ProbeResult::Confirmed),
+                    ConfirmResult::Unconfirmed { .. } => Some(ProbeResult::Unconfirmed),
+                    ConfirmResult::SeedAndHandoff { .. } => Some(ProbeResult::Seeded),
+                } {
+                    self.record_probe(result, claim);
+                }
+                if let ConfirmResult::SeedAndHandoff { angle, velocity } = confirm {
+                    // The probe measured a real spinning rotor on
+                    // CONFIRM_SEED_PROBES consecutive tries while the
+                    // observer's claim kept diverging (hold-ratchet):
+                    // trust the measurement, reseed the observer from
+                    // it — same as the deadshort catch.
+                    #[cfg(feature = "isr-profiling")]
+                    let seed_start = isr_prof::now();
+                    self.observer
+                        .seed(wrap_angle(angle + velocity * input.dt), velocity);
+                    #[cfg(feature = "isr-profiling")]
+                    isr_prof::add(&isr_prof::STARTUP_SEED, seed_start, isr_prof::now());
                 }
             } else {
                 let i_mag =
@@ -559,54 +566,26 @@ impl<H: AngleSensor, E: AngleSensor, S: SinCos> PhaseProvider for PhaseManager<H
                         .velocity()
                         .unwrap_or(ElectricalAngularVelocity::ZERO),
                 );
-                // Transitions are one-shot per start — but starts themselves
-                // repeat several times a second during restart churn, hence
-                // the token bucket on every frame here.
                 let phase_now = self.startup.phase();
-                if phase_now != phase_before && self.startup.log_allow() {
-                    info!(
-                        "startup: {} -> {} (vel={:?} |i|={:?})",
-                        phase_before.name(),
-                        phase_now.name(),
-                        out.velocity,
-                        i_mag
-                    );
+                if phase_now != phase_before {
+                    self.record_phase_with(phase_before, phase_now, out.velocity, i_mag);
                 }
                 // Hold give-up recycle: the observer failed to confirm for
                 // the whole hold window — presume a phantom lock and
                 // restart it from scratch while the deadshort→ramp start
                 // re-acquires the rotor.
                 if self.startup.take_recycled() {
-                    if self.startup.log_allow() {
-                        warn!(
-                            "startup: hold gave up (no confirmed handoff), observer reset + recycle"
-                        );
-                    }
+                    self.startup_trace.record(StartupEventKind::Recycled);
                     self.observer.reset();
                 }
-                if out.handoff {
-                    if self.startup.log_allow() {
-                        info!(
-                            "startup: handoff gates passed (openloop_vel={:?} observer_vel={:?}), \
-                             running confirm probe",
-                            out.velocity,
-                            self.observer.velocity()
-                        );
-                    }
-                } else if phase_now == StartupPhase::Hold {
-                    // Waiting on the observer: ~2 Hz convergence trace so a
-                    // hold that never hands off (observer incoherent, see
-                    // HANDOFF_COHERENCE_FRAC) is diagnosable from the log.
-                    self.hold_trace_ticks = self.hold_trace_ticks.wrapping_add(1);
-                    if self.hold_trace_ticks.is_multiple_of(8192) && self.startup.log_allow() {
-                        info!(
-                            "startup: holding (openloop_vel={:?} observer_vel={:?} ready={} conf={})",
-                            out.velocity,
-                            self.observer.velocity(),
-                            self.observer.is_ready(),
-                            self.observer.confidence()
-                        );
-                    }
+                if !out.handoff
+                    && phase_now == StartupPhase::Hold
+                    && self.startup_trace.hold_sample_due()
+                {
+                    // Waiting on the observer: a hold that never hands off
+                    // (observer incoherent, see HANDOFF_COHERENCE_FRAC) is
+                    // diagnosable from these samples.
+                    self.record_holding(out.velocity);
                 }
             }
         }
@@ -651,20 +630,10 @@ impl<H: AngleSensor, E: AngleSensor, S: SinCos> PhaseProvider for PhaseManager<H
             return;
         }
         if self.observer.is_ready() {
-            if self.startup.log_allow() {
-                info!(
-                    "startup: cold start skipped, observer already tracking (vel={:?})",
-                    self.observer.velocity()
-                );
-            }
+            self.startup_trace.skipped();
             return;
         }
-        if self.startup.log_allow() {
-            info!(
-                "startup: cold start engaged (angle0={:?} dir={})",
-                self.output.angle, dir
-            );
-        }
+        self.startup_trace.begin(self.output.angle.value, dir);
         self.startup.begin_cold_start(self.output.angle, dir);
     }
 
@@ -748,6 +717,10 @@ impl<H: AngleSensor, E: AngleSensor, S: SinCos> PhaseProvider for PhaseManager<H
 
     fn service(&mut self) -> bool {
         self.observer.recover_if_non_finite()
+    }
+
+    fn publish_startup_diag(&mut self, publish: fn(StartupDiag)) {
+        self.startup_trace.publish(self.startup.phase(), publish);
     }
 
     fn debug_observer(

@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use clap::Subcommand;
-use oxifoc_core::types::diag::{BridgeDiag, CrashRecord, DiagSummary, IsrWindow};
+use oxifoc_core::types::diag::{
+    BridgeDiag, CrashRecord, DiagSummary, IsrWindow, ProbeResult, StartupDiag, StartupEventKind,
+};
 use oxifoc_host_lib::{HostRuntime, ops::diag as ops};
 
 use crate::emit;
@@ -27,6 +29,8 @@ pub enum DiagAction {
         #[arg(long)]
         clear_crash: bool,
     },
+    /// Sensorless start counters and the trace of the last start
+    Startup,
     /// The last panic/HardFault record (kept across resets until cleared)
     Crash {
         /// Forget the record after printing it
@@ -61,6 +65,14 @@ pub fn run(runtime: &HostRuntime, action: DiagAction, json: bool) -> Result<()> 
             if clear_crash && crash.is_some() {
                 ops::clear_bridge_crash(&runtime.cmd_tx)?;
             }
+        }
+        DiagAction::Startup => {
+            let startup = ops::startup(&runtime.cmd_tx)?;
+            emit(
+                json,
+                serde_json::to_value(&startup)?,
+                format_startup(&startup),
+            );
         }
         DiagAction::Crash { clear } => {
             let record = ops::crash(&runtime.cmd_tx)?;
@@ -128,6 +140,85 @@ fn format_summary(s: &DiagSummary) -> String {
         s.hall_edges,
         s.hall_overcaptures,
     )
+}
+
+fn format_startup(s: &StartupDiag) -> String {
+    let c = &s.counters;
+    let mut out = format!(
+        "starts={} skipped={} caught_spinning={} probes={} (confirmed={} unconfirmed={} \
+         seeded={}) recycles={}",
+        c.starts,
+        c.skipped,
+        c.caught_spinning,
+        c.probes,
+        c.confirmed,
+        c.unconfirmed,
+        c.seeded,
+        c.recycles,
+    );
+    let Some(t) = &s.last else {
+        out.push_str("\nno start yet");
+        return out;
+    };
+    out.push_str(&format!(
+        "\nstart #{} dir={:+} angle0={:.3} now={:?}{}",
+        t.start,
+        t.direction,
+        t.angle0,
+        t.phase,
+        if t.dropped > 0 {
+            format!(" ({} earlier events dropped)", t.dropped)
+        } else {
+            String::new()
+        },
+    ));
+    for e in &t.events {
+        let line = match e.kind {
+            StartupEventKind::Phase {
+                from,
+                to,
+                velocity,
+                observer_velocity,
+                current,
+            } => format!(
+                "{from:?} -> {to:?} vel={velocity:.1} observer_vel={observer_velocity:.1} \
+                 |i|={current:.2} A"
+            ),
+            StartupEventKind::CaughtSpinning { angle, velocity } => {
+                format!("caught spinning rotor angle={angle:.3} vel={velocity:.1}")
+            }
+            StartupEventKind::Probe {
+                result,
+                velocity,
+                angle,
+                claim_velocity,
+                claim_angle,
+                emf,
+            } => format!(
+                "probe {}: vel={velocity:.1} angle={angle:.3} vs observer vel={claim_velocity:.1} \
+                 angle={claim_angle:.3} emf=({:.3}, {:.3}) V",
+                match result {
+                    ProbeResult::Confirmed => "confirmed",
+                    ProbeResult::Unconfirmed => "unconfirmed",
+                    ProbeResult::Seeded => "seeded the observer",
+                },
+                emf[0],
+                emf[1],
+            ),
+            StartupEventKind::Recycled => "hold gave up: observer reset, start again".into(),
+            StartupEventKind::Holding {
+                velocity,
+                observer_velocity,
+                observer_ready,
+                confidence,
+            } => format!(
+                "holding vel={velocity:.1} observer_vel={observer_velocity:.1} \
+                 ready={observer_ready} confidence={confidence:.2}"
+            ),
+        };
+        out.push_str(&format!("\n  {:>7.3}s {line}", f64::from(e.t_ms) / 1000.0));
+    }
+    out
 }
 
 fn format_bridge(b: &BridgeDiag) -> String {

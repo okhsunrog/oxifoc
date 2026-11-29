@@ -262,7 +262,11 @@ const QUARTER_TURN: ElectricalAngle = erad(core::f32::consts::FRAC_PI_2);
 const MIN_PROBE_LAMBDA: MagneticFlux = webers(1e-9);
 
 /// Where the open-loop sequencer is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
+)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+// postcard encodes the variant index (`req/diag` startup trace) — append only.
 pub enum StartupPhase {
     /// Not sequencing — the real source (sensor / ready observer) drives.
     Inactive,
@@ -287,20 +291,6 @@ pub enum StartupPhase {
     Confirm,
     /// Hall-dropout recovery: fixed-velocity nudge from the last known angle.
     Recover,
-}
-
-impl StartupPhase {
-    /// Short lowercase name for transition logs.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Inactive => "inactive",
-            Self::Deadshort => "deadshort",
-            Self::Ramp => "ramp",
-            Self::Hold => "hold",
-            Self::Confirm => "confirm",
-            Self::Recover => "recover",
-        }
-    }
 }
 
 /// What the manager should drive this cycle.
@@ -400,29 +390,19 @@ pub struct SensorlessStartup {
     ds_elapsed: Time,
     /// Previous current sample (settle included), for the interval model.
     ds_prev: Option<(ElectricCurrent, ElectricCurrent)>,
-    // ── ISR log rate limit (token bucket) ──
-    /// Log frames still allowed in the current window.
-    log_tokens: u8,
-    /// Elapsed time in the current window.
-    log_window_t: Time,
-    /// Frames dropped in the current window.
-    log_suppressed: u16,
+    /// What the last handoff-confirm probe measured.
+    last_probe: ProbeReading,
 }
 
-/// ISR log rate limit: window length and frames allowed per window.
-///
-/// Every startup transition logs multi-arg defmt frames straight from the
-/// current-loop ISR. One clean start emits a handful over seconds — free
-/// (the reason logging from the ISR was acceptable at all). Restart CHURN
-/// (trust loss → recycle → deadshort → ramp → hold → probe, several times
-/// a second) is a different regime: bench 2026-07-07 (freq-led first
-/// trial) measured single ISR runs of 26k cycles and 126–138% sustained
-/// ISR load, starving the host command pump into deadman territory. The
-/// bucket bounds the sustained frame rate; [`SensorlessStartup::log_tick`]
-/// reports what was dropped once per window so the churn itself stays
-/// visible in the log.
-const LOG_WINDOW: Time = seconds(1.0);
-const LOG_TOKENS_PER_WINDOW: u8 = 10;
+/// A handoff-confirm probe's measurement: the averaged α/β back-EMF and the
+/// rotor speed and angle worked out from it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProbeReading {
+    pub emf_alpha: ElectricPotential,
+    pub emf_beta: ElectricPotential,
+    pub velocity: ElectricalAngularVelocity,
+    pub angle: ElectricalAngle,
+}
 
 impl Default for SensorlessStartup {
     fn default() -> Self {
@@ -445,9 +425,7 @@ impl Default for SensorlessStartup {
             ds_emf_terms: 0,
             ds_elapsed: Time::ZERO,
             ds_prev: None,
-            log_tokens: LOG_TOKENS_PER_WINDOW,
-            log_window_t: Time::ZERO,
-            log_suppressed: 0,
+            last_probe: ProbeReading::default(),
         }
     }
 }
@@ -574,30 +552,21 @@ impl SensorlessStartup {
         matches!(self.phase, StartupPhase::Deadshort | StartupPhase::Confirm)
     }
 
-    /// Advance the ISR log rate-limit window (call once per control cycle,
-    /// active or not — see `LOG_WINDOW`). Returns the number of frames
-    /// dropped in the window that just closed (0 while a window is still
-    /// open) so the caller can log a one-frame suppression summary.
-    pub fn log_tick(&mut self, dt: Time) -> u16 {
-        self.log_window_t += dt;
-        if self.log_window_t < LOG_WINDOW {
-            return 0;
-        }
-        self.log_window_t = Time::ZERO;
-        self.log_tokens = LOG_TOKENS_PER_WINDOW;
-        core::mem::take(&mut self.log_suppressed)
+    /// What the last handoff-confirm probe measured.
+    pub fn last_probe(&self) -> ProbeReading {
+        self.last_probe
     }
 
-    /// Consume one log-frame token; `false` means the frame must be dropped
-    /// (it is counted for the next [`log_tick`](Self::log_tick) summary).
-    pub fn log_allow(&mut self) -> bool {
-        if self.log_tokens > 0 {
-            self.log_tokens -= 1;
-            true
-        } else {
-            self.log_suppressed = self.log_suppressed.saturating_add(1);
-            false
-        }
+    // Out of line: the confirm probe's window completes once per probe.
+    #[inline(never)]
+    fn note_probe(&mut self, angle: ElectricalAngle, velocity: ElectricalAngularVelocity) {
+        let n = f32::from(self.ds_emf_terms.max(1));
+        self.last_probe = ProbeReading {
+            emf_alpha: self.ds_sum_alpha / n,
+            emf_beta: self.ds_sum_beta / n,
+            velocity,
+            angle,
+        };
     }
 
     /// Begin a hall-dropout recovery: a fast fixed-velocity nudge from the last
@@ -878,17 +847,7 @@ impl SensorlessStartup {
             // corroborate anything; behave like a failed probe.
             None => (claim.angle, ElectricalAngularVelocity::ZERO),
         };
-        if self.log_allow() {
-            let n = f32::from(self.ds_emf_terms.max(1));
-            info!(
-                "probe: e_avg=({:?},{:?}) V -> omega={:?} rad/s angle={:?} rad (window={:?} s)",
-                self.ds_sum_alpha / n,
-                self.ds_sum_beta / n,
-                omega,
-                angle,
-                self.ds_elapsed
-            );
-        }
+        self.note_probe(angle, omega);
 
         // Two-sided: a probe far BELOW the claim is the phantom signature,
         // far ABOVE it means the claim lags a real runaway rotor (see

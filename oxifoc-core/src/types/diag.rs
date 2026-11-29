@@ -7,6 +7,8 @@
 //! `window` tells a poller whether it missed one.
 
 use heapless::String;
+
+pub use crate::foc::phase::StartupPhase;
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
@@ -21,9 +23,13 @@ pub enum DiagRequest {
     Crash,
     /// Forget the crash record (answers `Crash(None)`).
     ClearCrash,
+    /// Sensorless start counters and the trace of the last start.
+    Startup,
 }
 
-// postcard encodes the variant index — append only.
+// postcard encodes the variant index — append only. A response lives only
+// while the server encodes it, so the trace's size is no burden.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Schema)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum DiagResponse {
@@ -32,6 +38,121 @@ pub enum DiagResponse {
     /// No completed window yet, or this firmware does not measure it.
     Unavailable,
     Crash(Option<CrashRecord>),
+    Startup(StartupDiag),
+}
+
+/// Events a [`StartupTrace`] keeps: the latest ones, older ones are counted
+/// in `dropped`.
+pub const STARTUP_TRACE_EVENTS: usize = 12;
+
+/// What the sensorless start sequencer did: counters since boot and the
+/// trace of the last start. It replaces the sequencer's log lines, which an
+/// assembled board has no probe to read.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Schema)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct StartupDiag {
+    pub counters: StartupCounters,
+    pub last: Option<StartupTrace>,
+}
+
+/// Counters since boot; they only grow, and wrap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct StartupCounters {
+    /// Sensorless starts begun (each opens with the deadshort probe).
+    pub starts: u32,
+    /// Drive engaged while the observer already tracked, so no start ran.
+    pub skipped: u32,
+    /// Deadshort probes that caught a spinning rotor and handed off at once.
+    pub caught_spinning: u32,
+    /// Handoff-confirm probes, and how they ended.
+    pub probes: u32,
+    pub confirmed: u32,
+    pub unconfirmed: u32,
+    /// Probes that measured a spinning rotor the observer did not track:
+    /// the observer was seeded from the probe.
+    pub seeded: u32,
+    /// Holds that gave up without a confirmed handoff and started over.
+    pub recycles: u32,
+}
+
+/// The last sensorless start.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Schema)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct StartupTrace {
+    /// `counters.starts` when it began, so a poller can tell starts apart.
+    pub start: u32,
+    /// Commanded direction, +1 or −1.
+    pub direction: i8,
+    /// Open-loop angle it began from, electrical radians.
+    pub angle0: f32,
+    /// Where the sequencer is now; `Inactive` once it handed off or the
+    /// drive ended.
+    pub phase: StartupPhase,
+    /// The latest events, oldest first.
+    pub events: heapless::Vec<StartupEvent, STARTUP_TRACE_EVENTS>,
+    /// Older events that no longer fit.
+    pub dropped: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Schema)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct StartupEvent {
+    /// Time since the start began, ms.
+    pub t_ms: u32,
+    pub kind: StartupEventKind,
+}
+
+/// Velocities are electrical rad/s, angles electrical radians.
+// postcard encodes the variant index — append only.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Schema)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum StartupEventKind {
+    /// The sequencer moved between phases. `velocity` is the open-loop
+    /// velocity and `current` the measured |i|, A.
+    Phase {
+        from: StartupPhase,
+        to: StartupPhase,
+        velocity: f32,
+        observer_velocity: f32,
+        current: f32,
+    },
+    /// The deadshort probe caught a spinning rotor; the observer was seeded
+    /// from it.
+    CaughtSpinning { angle: f32, velocity: f32 },
+    /// A handoff-confirm probe ended: what the short-circuit current
+    /// measured against what the observer claimed. `emf` is the averaged
+    /// α/β back-EMF, V.
+    Probe {
+        result: ProbeResult,
+        velocity: f32,
+        angle: f32,
+        claim_velocity: f32,
+        claim_angle: f32,
+        emf: [f32; 2],
+    },
+    /// The hold gave up; the observer was reset and the start begins again.
+    Recycled,
+    /// Still holding for the observer, sampled about every half second.
+    Holding {
+        velocity: f32,
+        observer_velocity: f32,
+        observer_ready: bool,
+        confidence: f32,
+    },
+}
+
+// postcard encodes the variant index — append only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum ProbeResult {
+    /// The probe corroborated the observer: closed loop engaged.
+    Confirmed,
+    /// It did not; back to the hold for a retry.
+    Unconfirmed,
+    /// It measured a spinning rotor the observer did not track: the
+    /// observer was seeded from the probe and closed loop engaged.
+    Seeded,
 }
 
 pub const CRASH_FILE_LEN: usize = 48;
@@ -475,9 +596,44 @@ mod tests {
             DiagResponse::IsrWindow(window),
             DiagResponse::Summary(summary),
             DiagResponse::Crash(Some(crash)),
+            DiagResponse::Startup(largest_startup()),
         ] {
             let len = postcard::to_slice(&response, &mut buf).unwrap().len();
             assert!(len + 24 <= 505, "{response:?}: {len} bytes");
+        }
+    }
+
+    fn largest_startup() -> StartupDiag {
+        let probe = StartupEvent {
+            t_ms: u32::MAX,
+            kind: StartupEventKind::Probe {
+                result: ProbeResult::Seeded,
+                velocity: f32::MAX,
+                angle: f32::MAX,
+                claim_velocity: f32::MAX,
+                claim_angle: f32::MAX,
+                emf: [f32::MAX; 2],
+            },
+        };
+        StartupDiag {
+            counters: StartupCounters {
+                starts: u32::MAX,
+                skipped: u32::MAX,
+                caught_spinning: u32::MAX,
+                probes: u32::MAX,
+                confirmed: u32::MAX,
+                unconfirmed: u32::MAX,
+                seeded: u32::MAX,
+                recycles: u32::MAX,
+            },
+            last: Some(StartupTrace {
+                start: u32::MAX,
+                direction: -1,
+                angle0: f32::MAX,
+                phase: StartupPhase::Recover,
+                events: core::iter::repeat_n(probe, STARTUP_TRACE_EVENTS).collect(),
+                dropped: u16::MAX,
+            }),
         }
     }
 

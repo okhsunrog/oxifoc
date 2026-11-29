@@ -29,6 +29,7 @@ use crate::foc::phase::observer::Observer;
 use crate::foc::phase::provider::{PhaseOutput, RotorVelocityEstimate};
 use crate::foc::phase::source::PhaseSource;
 use crate::foc::phase::startup::SensorlessStartup;
+use crate::foc::phase::startup_trace::StartupRecorder;
 use crate::foc::sensors::AngleSensor;
 use crate::foc::sensors::NoSensor;
 use crate::foc::trig::LibmSinCos;
@@ -351,10 +352,9 @@ where
     // the regime signal for the voltage-based HFI crossover.
     bemf_proxy: ElectricPotential,
 
-    // Decimation counter for the ~2.4 Hz startup-hold convergence trace.
-    // A plain field — ISR-only state; a static was a per-cycle LDREX/STREX
-    // atomic (tier-3 PC sampling).
-    hold_trace_ticks: u32,
+    // What the start sequencer did, for `req/diag`. A plain field —
+    // ISR-only state.
+    startup_trace: StartupRecorder,
 
     // Fault tracking
     faults: HeaplessVec<PhaseFault, 4>,
