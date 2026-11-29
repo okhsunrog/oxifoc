@@ -30,6 +30,17 @@ pub fn kill_gates() {
     pac::GPIOB.bsrr().write(|w| w.set_br(5, true));
 }
 
+/// Float the bridge while a debugger has the core halted. With the TIM1
+/// counter stopped in debug the timer disables its outputs as if MOE were
+/// cleared (RM0090, TIM1 "Debug mode"), the state `kill_gates` relies on;
+/// they come back when the core runs again, and the deadman judges the
+/// gap. Without it a halt leaves the last duty on the phases with no
+/// current loop. The register sits in the debug domain and survives a
+/// system reset; write it every boot anyway.
+pub fn disable_gates_when_halted() {
+    pac::DBGMCU.apb2fzr().modify(|w| w.set_tim1(true));
+}
+
 /// Read why the MCU last reset and clear the flags, so the next boot sees
 /// only its own cause. Call once, first thing at boot.
 pub fn take_reset_flags() -> oxifoc_core::types::diag::ResetFlags {
