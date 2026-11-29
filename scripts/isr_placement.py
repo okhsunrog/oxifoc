@@ -40,7 +40,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 F405 = ROOT / "oxifoc-f405"
 MK5_FEATURES = "transport-spi,board-vesc6-mk5"
-DEFMT_LOG = "warn,oxifoc_f405::control::foc=info"
+DEFMT_LOG = "warn"
 # One target dir for every capture: paths of build outputs can reach the
 # image, so A/B builds must share it (and the checkout directory).
 TARGET_DIR = "target/isr-capture"

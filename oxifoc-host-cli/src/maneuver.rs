@@ -35,6 +35,7 @@ use crate::record::RecordSummary;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use oxifoc_core::types::diag::{DiagSummary, IsrWindow};
 use oxifoc_core::types::{
     ConfigGroupId, ConfigSnapshot, ConfigValue, ControlMode, FastTelemetry, MotorStatus,
 };
@@ -353,6 +354,53 @@ pub struct ManeuverSummary {
     /// Failed stages (`execution`, `terminal`, `terminal_capture`,
     /// `stream_stop`, `capture`) with their messages; empty on success.
     pub errors: serde_json::Map<String, Value>,
+    /// The controller's `req/diag` during the run (empty when the device
+    /// does not serve it).
+    pub diag: DiagRecord,
+}
+
+/// `req/diag` around a maneuver: the totals before and after, and every
+/// one-second ISR window completed during it.
+#[derive(Debug, Default, Serialize)]
+pub struct DiagRecord {
+    pub before: Option<DiagSummary>,
+    pub after: Option<DiagSummary>,
+    pub windows: Vec<IsrWindow>,
+}
+
+/// Polls `req/diag` ISR windows in the background (2.5 Hz, each window
+/// once) until stopped, over the run's own connection: timing needs no
+/// debug probe attached during motion.
+struct DiagPoller {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: std::thread::JoinHandle<Vec<IsrWindow>>,
+}
+
+impl DiagPoller {
+    fn start(runtime: &HostRuntime) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let cmd = runtime.cmd_tx.clone();
+        let flag = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let mut windows: Vec<IsrWindow> = Vec::new();
+            while !flag.load(Ordering::Relaxed) {
+                if let Ok(Some(window)) = oxifoc_host_lib::ops::diag::isr_window(&cmd)
+                    && windows.last().is_none_or(|w| w.window != window.window)
+                {
+                    windows.push(window);
+                }
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            windows
+        });
+        Self { stop, thread }
+    }
+
+    fn finish(self) -> Vec<IsrWindow> {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.thread.join().unwrap_or_default()
+    }
 }
 
 pub fn run(
@@ -367,6 +415,8 @@ pub fn run(
         check_limits(runtime, m)?;
     }
 
+    let diag_before = oxifoc_host_lib::ops::diag::summary(&runtime.cmd_tx).ok();
+    let poller = DiagPoller::start(runtime);
     let mut cap = Capture::start(runtime, m.capture.fast_hz)?;
     let t0 = cap.started;
 
@@ -444,6 +494,11 @@ pub fn run(
     );
     let grace = cap.drain_until(runtime, Instant::now() + Duration::from_millis(200));
     let stream_stopped = cap.stop(runtime);
+    let diag = DiagRecord {
+        before: diag_before,
+        windows: poller.finish(),
+        after: oxifoc_host_lib::ops::diag::summary(&runtime.cmd_tx).ok(),
+    };
     // If the terminal response was lost under stream load, retry a safety
     // stop after quiescing telemetry. Keep the original failure in the file.
     let terminal_res = terminal_res.map_err(|error| {
@@ -459,6 +514,7 @@ pub fn run(
         out_path,
         &config_snapshot,
         events,
+        diag,
         [
             ("execution", exec),
             ("terminal", terminal_res.map(|_| ())),
@@ -478,6 +534,7 @@ fn finish_run(
     out_path: &str,
     config_snapshot: &Value,
     events: Vec<EventRecord>,
+    diag: DiagRecord,
     outcomes: [(&str, Result<()>); 4],
 ) -> Result<ManeuverSummary> {
     let terminal_ok = outcomes[1].1.is_ok();
@@ -502,6 +559,10 @@ fn finish_run(
             "oxifoc.maneuver_errors".to_string(),
             json!(errors).to_string(),
         ),
+        (
+            "oxifoc.diag".to_string(),
+            serde_json::to_string(&diag).unwrap_or_default(),
+        ),
     ];
     let (record, stream) = cap
         .finish_checked(out_path, config_snapshot, &extra_meta)
@@ -518,6 +579,7 @@ fn finish_run(
         terminal_ok,
         record,
         errors,
+        diag,
     })
 }
 
@@ -528,6 +590,7 @@ pub fn summary_json(s: &ManeuverSummary) -> Value {
         "terminal_ok": s.terminal_ok,
         "record": s.record,
         "errors": s.errors,
+        "diag": s.diag,
     })
 }
 
@@ -691,6 +754,7 @@ mod tests {
             path.to_str().unwrap(),
             &json!({}),
             Vec::new(),
+            DiagRecord::default(),
             [
                 ("execution", Err(anyhow::anyhow!("command rejected"))),
                 ("terminal", Err(anyhow::anyhow!("stop timeout"))),

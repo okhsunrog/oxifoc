@@ -814,9 +814,8 @@ fn rearm_dwt(_cs: critical_section::CriticalSection<'_>) -> bool {
     true
 }
 
-/// 1 Hz ISR-cost stats — same line format as the g431 so the bench-suite
-/// parser works unchanged: `isr/s: n= avg= max= over= load_pct=` plus the
-/// per-section and core-bucket breakdowns.
+/// One second of ISR-cost counters, taken by `isr_stats_task` for the
+/// `req/diag` window and the `isr-profiling` breakdowns.
 struct IsrStatistics {
     samples: u32,
     cycles: u32,
@@ -966,9 +965,12 @@ pub async fn isr_stats_task() {
                 usb_clock_totals = (0, 0);
             }
         }
-        let Some(sample_count) = core::num::NonZeroU32::new(stats.samples) else {
+        if stats.samples == 0 {
             continue;
-        };
+        }
+        #[cfg(feature = "isr-profiling")]
+        let sample_count =
+            core::num::NonZeroU32::new(stats.samples).unwrap_or(core::num::NonZeroU32::MIN);
         let telemetry = oxifoc_core::types::diag::TelemetryStats {
             pushed: FAST_PRODUCER.push_ok.swap(0, Ordering::Relaxed),
             dropped: FAST_PRODUCER.push_drops.swap(0, Ordering::Relaxed),
@@ -980,72 +982,27 @@ pub async fn isr_stats_task() {
             overcaptures: hall::OVERCAPTURES.swap(0, Ordering::Relaxed),
         };
         publish_diag_window(&stats, elapsed_cycles, telemetry, hall_window);
-        let cyc_n = sample_count.get();
-        if stats.motion.0 != 0 {
-            defmt::info!(
-                "isr-motion/s: n={} avg={} max={}",
-                stats.motion.0,
-                stats.motion.1 / stats.motion.0,
-                stats.motion.2
-            );
-        }
-        if let Some(elapsed_cycles) = elapsed_cycles {
-            let cyc_sum = stats.cycles;
-            let cyc_max = stats.max_cycles;
+        // The window itself is served by `req/diag` (published above). The
+        // per-section profile stays on RTT: build with `isr-profiling`.
+        #[cfg(feature = "hall-diagnostics")]
+        crate::diagnostics::hall_edges::observe_stream_stats(telemetry.dropped);
+        #[cfg(feature = "isr-profiling")]
+        if elapsed_cycles.is_some() {
+            let cyc_n = stats.samples;
             let adc = stats.adc / cyc_n;
             let sn = stats.snapshot / cyc_n;
             let fo = stats.control / cyc_n;
             let pb = stats.publish / cyc_n;
-            let avg = cyc_sum / cyc_n;
+            let avg = stats.cycles / cyc_n;
             defmt::info!(
-                "isr/s: n={} avg={} max={} over={} load_pct={}",
-                cyc_n,
-                avg,
-                cyc_max,
-                stats.overruns,
-                u64::from(cyc_sum) * 100 / u64::from(elapsed_cycles.get()),
+                "isrp/s: adc={} snap={} foc={} pub={} tail={}",
+                adc,
+                sn,
+                fo,
+                pb,
+                avg.saturating_sub(adc + sn + fo + pb)
             );
-            if cfg!(feature = "isr-profiling") {
-                defmt::info!(
-                    "isrp/s: adc={} snap={} foc={} pub={} tail={}",
-                    adc,
-                    sn,
-                    fo,
-                    pb,
-                    avg.saturating_sub(adc + sn + fo + pb)
-                );
-            }
-            let (interval_n, interval_sum, interval_min, interval_max, long, short) =
-                stats.intervals;
-            if interval_n != 0 {
-                defmt::info!(
-                    "isri/s: n={} avg={} min={} max={} long={} short={} expected={}",
-                    interval_n,
-                    interval_sum / interval_n,
-                    interval_min,
-                    interval_max,
-                    long,
-                    short,
-                    ISR_TIMING.budget_cycles.load(Ordering::Relaxed),
-                );
-            }
         }
-        let (pushed, dropped, read) = (telemetry.pushed, telemetry.dropped, telemetry.read);
-        #[cfg(feature = "hall-diagnostics")]
-        crate::diagnostics::hall_edges::observe_stream_stats(dropped);
-        if pushed != 0 || dropped != 0 || read != 0 {
-            defmt::info!("telem/s: push={} drop={} read={}", pushed, dropped, read);
-        }
-        // Hall diagnostics: raw pin state + edge/overcapture rates. A
-        // sensored motor at standstill shows a constant valid state (1-6)
-        // and 0 edges; 0b111/0b000 = unpowered/disconnected sensors. Flaky
-        // wiring shows as state flips and edge bursts with cable movement.
-        defmt::info!(
-            "hall/s: state={=u8:b} edges={} overcap={}",
-            hall_window.state,
-            hall_window.edges,
-            hall_window.overcaptures,
-        );
         // run_foc_cycle internals (core isr_prof buckets) — same lines as
         // the g431 protocol stats task.
         #[cfg(feature = "isr-profiling")]

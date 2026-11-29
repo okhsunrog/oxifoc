@@ -118,8 +118,9 @@ Caveats:
   and `velocity-step.json` — the sensorless scenarios of `scripts/benchsuite.py`.
 - `isr-timing.json` — control ISR cycle comparison: 5 s stopped, 20 s at
   +120 and 20 s at +450 electrical rad/s, then Stop, with a 1 kHz capture so
-  a slow bench host keeps up. Run it with `scripts/isr_bench.sh` while RTT is
-  read and summarise with `scripts/isr_rtt.py`; see
+  a slow bench host keeps up. Run it with `scripts/isr_bench.sh`; the run's
+  report carries the `req/diag` ISR windows, summarised by
+  `scripts/isr_windows.py`; see
   [ISR performance](../docs/performance.md#running-a-comparison-on-the-bench).
   `isr-timing-short.json` is the same with 3 s stopped and 8 s per speed: it
   gives the same averages in a third of the time, but not reliable maxima.

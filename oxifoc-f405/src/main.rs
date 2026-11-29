@@ -258,7 +258,7 @@ async fn main(spawner: Spawner) {
     // FOC ISR is running now — arm the watchdog it feeds.
     safety::arm_watchdog(p.IWDG);
 
-    // 1 Hz ISR-cost stats (same isr/s line format as the g431).
+    // 1 Hz ISR-cost window for `req/diag`.
     spawner.spawn(defmt::unwrap!(control::foc::isr_stats_task()));
 
     #[cfg(feature = "board-cf2")]

@@ -78,7 +78,7 @@ measurement of the board's oscillator or the production calibrated clock.
 | Question | Tool |
 |---|---|
 | Isolated Cortex-M4 operation cost | This `embedded-test` target |
-| Running ADC ISR load, mean/max cost and overruns | The 1-Hz `isr/s` line every F405 image logs |
+| Running ADC ISR load, mean/max cost and overruns | `oxifoc-host-cli diag isr` (every F405 image) |
 | Nested ISR stages and entry intervals | `isr-profiling` (`just build-mk5-profile`) |
 | Actual TIM1/ADC cadence and phase | `scripts/f405_timing.py`, Stopped register readback |
 | Motor, commands and deadman | Bounded CLI maneuver, Packed28, ACK, fault generation |

@@ -111,7 +111,7 @@ pub struct DiagSummary {
     pub hall_overcaptures: u32,
 }
 
-/// One second of control-ISR timing, as the `isr/s` RTT line used to print.
+/// One second of control-ISR timing.
 /// Cycle counts are DWT CPU cycles; averages are `cycles / samples`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Schema)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]

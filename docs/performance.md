@@ -158,31 +158,19 @@ oxifoc-host-cli diag isr --watch 30     # each new window; --json for scripts
 oxifoc-host-cli diag summary            # totals since boot, reset flags
 ```
 
-The window carries the same numbers as the RTT lines below (samples,
-cycle sum and maximum, overruns, the motion-only subset, entry intervals,
-telemetry and Hall counts); `diag summary` adds running totals that a
-before/after comparison can check. The same task still prints them through
-defmt (RTT on the MK5 SPI image; read it with
-`probe-rs attach --chip STM32F405RGTx --probe <selector> <elf>`, which does
-not reset the core):
-
-```
-isr/s: n=14997 avg=2559 max=4804 over=0 load_pct=22
-isr-motion/s: n=14997 avg=6094 max=7148
-```
-
-| Field | Meaning |
+| Window field | Meaning |
 |---|---|
-| `n` | ISRs in the window (15 000 per second at 15 kHz) |
-| `avg`, `max` | Body cycles from ADC entry to the end of the timed region |
-| `over` | ISRs longer than one PWM period |
-| `load_pct` | Share of the window spent in the ISR |
-| `isr-motion/s` | The same, only for ISRs in active current/velocity control with a nonzero speed estimate |
+| `isr.samples` | ISRs in the window (15 000 per second at 15 kHz) |
+| `isr.sum_cycles`, `max_cycles` | Body cycles from ADC entry to the end of the timed region; average = sum / samples |
+| `overruns` | ISRs longer than one PWM period |
+| `elapsed_cycles` | Cycles the window spanned (0 after a debugger restarted the counter); load = sum / elapsed |
+| `motion` | The same, only for ISRs in active current/velocity control with a nonzero speed estimate |
+| `intervals` | Entry-to-entry intervals: average, min, max, long and short counts against `budget_cycles` |
+| `telemetry`, `hall` | Fast-telemetry samples pushed/dropped/read, Hall pin state, edges and capture overruns |
 
-These lines are at `info` level: build with
-`DEFMT_LOG=warn,oxifoc_f405::control::foc=info` to see them (production images
-default to `warn`). The bookkeeping after the second DWT read falls into the
-next interval.
+`maneuver run` polls the windows during a run and puts them in its report
+(`diag.windows`, with `diag summary` before and after). The bookkeeping after
+the second DWT read falls into the next interval.
 
 ### Detailed profile
 
@@ -196,7 +184,9 @@ lines:
 | `isrd/s` | Torque gate, current read, control, trig, post, estimator |
 | `isre/s` | Observer, startup, output, tracker |
 | `isrh/s` | Sensor sampling, phase voltage, velocity request |
-| `isri/s` | Entry-to-entry intervals: average, min, max, long and short counts |
+
+These lines are at `info` level on RTT (`DEFMT_LOG=warn,oxifoc_f405::control::foc=info`,
+which the recipe sets).
 
 Section timers nest and overlap, and the instrumentation changes codegen and
 placement. Use it to locate cost, not to compare commits.
@@ -220,7 +210,7 @@ the ADC path looks like in an image:
 
 | Command | Does |
 |---|---|
-| `build DIR` (`just isr-capture DIR`) | Builds the MK5 image (`transport-spi,board-vesc6-mk5`, `DEFMT_LOG=warn,oxifoc_f405::control::foc=info` so `isr/s` is printed) in `oxifoc-f405/target/isr-capture` and captures its final link with `--reproduce`: `DIR/build.elf`, `DIR/build.txt` (commit, features, toolchain, hashes), `DIR/link/` |
+| `build DIR` (`just isr-capture DIR`) | Builds the MK5 image (`transport-spi,board-vesc6-mk5`, production `DEFMT_LOG=warn`) in `oxifoc-f405/target/isr-capture` and captures its final link with `--reproduce`: `DIR/build.elf`, `DIR/build.txt` (commit, features, toolchain, hashes), `DIR/link/` |
 | `relink DIR NAME [options]` | Re-runs the toolchain's `rust-lld` on the captured objects and writes `DIR/NAME.elf`; without options the result is byte-identical to `build.elf` (it says so) |
 | `residues ELF...` (`just isr-residues`) | Address and residue of every `foc-hot.x` section, and the RAM statics the ADC path references, by block |
 | `callgraph ELF...` | Functions reachable from `ADC` by direct calls: instructions, entry residue, call sites; with several ELFs only the rows that differ |
@@ -264,24 +254,23 @@ committed.
    cycles between runs, so a claim about it needs long phases and repeats.
    Keep the fast-telemetry rate identical; a slow host (Raspberry Pi 3) cannot
    keep up with native-rate capture, so both capture at 1 kHz.
-4. Read the RTT log during the run. `scripts/isr_bench.sh ELF MANEUVER OUT`
-   does steps 2–4 on the bench host: it flashes with `OXIFOC_MK5_PROBE` at
-   4 MHz SWD (retrying at 1 MHz; flashing takes about 33 s, erase and
-   programming dominate), resets, attaches `probe-rs attach` and runs
-   the maneuver with the host CLI (`OXIFOC_HOST_CLI`, default
-   `oxifoc-host-cli` on `PATH`; `OXIFOC_BRIDGE_SERIAL` selects the bridge),
-   leaving `OUT.rtt.log`, `OUT.json` and the capture. It needs only probe-rs,
-   the CLI and the two files, so it can run on a separate host. The attach
-   halts the core for 50–80 ms, which shows as `n < 14997` and `short=1` in
-   `isri/s`. Timing is valid from 1.3 s after the last SWD setup access (a
-   probe disconnect can disable DWT until the firmware rearms it); the script
-   attaches 3 s before the maneuver starts.
-5. Summarise with `uv run --no-project python -B scripts/isr_rtt.py OUT.rtt.log...`.
-   It drops the halted windows and reports, per log, the stopped average
-   (idle and while telemetry streams) and each motion phase (a run of windows
-   at one Hall edge rate, without its first and last window): mean of the
-   per-second averages, their spread, the largest maximum. `--json` for
-   scripts.
+4. `scripts/isr_bench.sh ELF MANEUVER OUT` does steps 2–4: it flashes with
+   `OXIFOC_MK5_PROBE` (a wired probe at 4 MHz SWD, retrying at 1 MHz, about
+   33 s; or the bridge's wireless probe `0000:0001:HOST`, about 150 s, which
+   it arms for the flash and disarms before the maneuver), resets, waits 5 s
+   and runs the maneuver with the host CLI (`OXIFOC_HOST_CLI`, default
+   `oxifoc-host-cli` on `PATH`; `OXIFOC_BRIDGE_SERIAL` selects the bridge).
+   The CLI polls the `req/diag` windows over its own connection, so nothing
+   touches the core during motion: an RTT attach over the wireless probe had
+   tripped the command deadman. It leaves `OUT.json` (the report with
+   `diag.windows`) and the capture.
+5. Summarise with `uv run --no-project python -B scripts/isr_windows.py OUT.json...`.
+   It drops windows shortened by a debugger halt and reports, per run, the
+   stopped average (idle and while telemetry streams) and each motion phase
+   (a run of windows at one Hall edge rate, without its first and last
+   window): mean of the per-second averages, their spread, the largest
+   maximum. `--json` for scripts. These figures match the old RTT lines
+   exactly (13 of 13 windows compared).
 6. Repeat each image and interleave control and candidate. Repeats of one ELF
    agree within ±2 cycles on the average; a difference between two images is
    meaningful only when it exceeds the placement noise of the code you
@@ -297,7 +286,7 @@ measured about 0.7 % slow, which scales times and speeds but not cycles.
 For each accepted motor capture keep: ELF hash and build provenance, board,
 motor, supply and PWM/clock settings, scenario and limits, every command ACK
 and the terminal Stop, complete stream END totals with zero gaps and drops,
-unchanged `fault_generation`, and the `isr/s` lines for the run.
+unchanged `fault_generation`, and the run's report with its `diag` windows.
 
 ### Separating code from placement
 

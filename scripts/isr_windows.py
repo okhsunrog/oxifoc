@@ -1,15 +1,16 @@
-"""Summarise F405 ISR timing from RTT logs (`probe-rs attach` output).
+"""Summarise F405 ISR timing from the `req/diag` windows of maneuver runs.
 
-usage: uv run --no-project python -B scripts/isr_rtt.py [--json] LOG...
+usage: uv run --no-project python -B scripts/isr_windows.py [--json] REPORT...
 
-The firmware prints one report per second (docs/performance.md, "Always-on
-counters"): `isr/s`, `isr-motion/s` while in active control with a nonzero
-speed estimate, `telem/s` while telemetry streams, and `hall/s` last. Each
-`hall/s` line closes a report, so `isr-motion/s` may come before or after
-`isr/s` within it.
+REPORT is the JSON a run prints with `oxifoc-host-cli --json maneuver run`
+(`scripts/isr_bench.sh` saves it as OUT.json). Its `diag.windows` are the
+controller's one-second ISR windows polled during the run (docs/performance.md,
+"Always-on counters"): samples, cycle sum and maximum, overruns, the motion
+subset (active control with a nonzero speed estimate), entry intervals,
+telemetry and Hall counts.
 
-Windows shorter than the nominal ISR count (the attach halts the core for
-50-80 ms; `isri/s short>0`) are dropped. The rest are classified:
+Windows shorter than the nominal ISR count, or with short entry intervals (a
+debugger halt), are dropped. The rest are classified:
 
   idle      stopped, no telemetry stream, before the first motion window
   stream    stopped, telemetry streaming, before the first motion window
@@ -17,41 +18,29 @@ Windows shorter than the nominal ISR count (the attach halts the core for
             and last window (they can hold a speed change) are dropped, and
             so are runs with fewer than --min-windows left
 
-Stopped figures use `isr/s`, motion phases `isr-motion/s`. For each class the
-report gives the mean of the per-window averages, their spread (max - min),
-the largest window maximum and the window count.
+Stopped figures use all ISRs, motion phases the motion subset. For each class
+the report gives the mean of the per-window averages, their spread (max -
+min), the largest window maximum and the window count.
 """
 import argparse
 import json
-import re
 import statistics
 
-ANSI = re.compile(r"\x1b\[[0-9;]*m")
-PATTERNS = {
-    "isr": re.compile(r"\bisr/s: n=(\d+) avg=(\d+) max=(\d+) over=(\d+)"),
-    "motion": re.compile(r"\bisr-motion/s: n=(\d+) avg=(\d+) max=(\d+)"),
-    "telem": re.compile(r"\btelem/s: push=(\d+)"),
-    "isri": re.compile(r"\bisri/s: .*\bshort=(\d+)"),
-    "hall": re.compile(r"\bhall/s: state=\w+ edges=(\d+)"),
-}
-
-
-def reports(lines):
-    """Log lines -> list of per-second reports (dicts of parsed fields)."""
-    out, cur = [], {}
-    for line in lines:
-        line = ANSI.sub("", line)
-        for kind, rx in PATTERNS.items():
-            m = rx.search(line)
-            if m:
-                cur[kind] = tuple(map(int, m.groups()))
-                break
-        else:
+def reports(windows):
+    """`diag.windows` -> per-second reports (dicts of tuples, as classified below)."""
+    out = []
+    for w in windows:
+        isr, motion, iv = w["isr"], w["motion"], w["intervals"]
+        n = isr["samples"]
+        if not n:
             continue
-        if kind == "hall":
-            if "isr" in cur:
-                out.append(cur)
-            cur = {}
+        r = {"isr": (n, isr["sum_cycles"] // n, isr["max_cycles"], w["overruns"]),
+             "isri": (iv["short"],), "hall": (w["hall"]["edges"],)}
+        if motion["samples"]:
+            r["motion"] = (motion["samples"], motion["sum_cycles"] // motion["samples"], motion["max_cycles"])
+        if any(w["telemetry"].values()):
+            r["telem"] = (w["telemetry"]["pushed"],)
+        out.append(r)
     return out
 
 
@@ -104,8 +93,8 @@ def stats(windows, field):
                 hall_edges=round(statistics.mean(w["hall"][0] for w in windows)))
 
 
-def summarize(lines, min_windows=3):
-    reps = reports(lines)
+def summarize(windows, min_windows=3):
+    reps = reports(windows)
     n = nominal_n(reps)
     classes = classify(reps, min_windows)
     return dict(
@@ -118,14 +107,15 @@ def summarize(lines, min_windows=3):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("log", nargs="+")
+    p.add_argument("report", nargs="+", help="maneuver run JSON (OUT.json)")
     p.add_argument("--min-windows", type=int, default=3, help="shortest motion run kept as a phase")
     p.add_argument("--json", action="store_true")
     a = p.parse_args()
     results = {}
-    for path in a.log:
-        with open(path, errors="replace") as f:
-            results[path] = summarize(f, a.min_windows)
+    for path in a.report:
+        with open(path) as f:
+            windows = json.load(f).get("diag", {}).get("windows", [])
+        results[path] = summarize(windows, a.min_windows)
     if a.json:
         print(json.dumps(results, indent=2))
         return

@@ -275,8 +275,8 @@ profile-mk5 output seconds="8":
         --rtt-channel-mode no-block-skip {{ mk5_elf }} flat --line-info --limit 20000 pcsr \
         > {{ quote(output) }} 2>&1
 
-# Production SPI image with isr-profiling: the 1-Hz isr/s line plus per-section
-# isrp/isrc/isrd/isre/isrh breakdowns over defmt.
+# Production SPI image with isr-profiling: per-section isrp/isrc/isrd/isre/isrh
+# breakdowns over defmt (the totals are always in `diag isr`).
 build-mk5-profile:
     cd oxifoc-f405 && DEFMT_LOG=warn,oxifoc_f405::control::foc=info cargo build --release --locked --target-dir target/vesc6-mk5 --no-default-features \
         --features {{ quote(mk5_features + ",isr-profiling") }}
