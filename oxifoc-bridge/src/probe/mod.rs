@@ -23,11 +23,38 @@ mod framing;
 mod packet;
 mod pins;
 
-use framing::{HEADER_LEN, PACKET_SIZE, PORT};
+use framing::{HEADER_LEN, PACKET_COUNT, PACKET_SIZE, PORT};
 use packet::Action;
 use pins::Pins;
 
 const PAYLOAD_LEN: usize = PACKET_SIZE as usize;
+const SOCKET_BUFFER_LEN: usize = PACKET_COUNT as usize * (HEADER_LEN + PAYLOAD_LEN);
+
+/// Bytes of memory the probe needs for its socket and session buffers.
+pub const MEMORY_LEN: usize = 2 * SOCKET_BUFFER_LEN + PAYLOAD_LEN + HEADER_LEN + PAYLOAD_LEN;
+
+/// The socket's and the session's buffers, in memory handed over at start.
+struct Buffers {
+    rx: &'static mut [u8],
+    tx: &'static mut [u8],
+    request: &'static mut [u8],
+    frame: &'static mut [u8],
+}
+
+impl Buffers {
+    fn new(memory: &'static mut [u8]) -> Option<Self> {
+        let memory = memory.get_mut(..MEMORY_LEN)?;
+        let (rx, rest) = memory.split_at_mut(SOCKET_BUFFER_LEN);
+        let (tx, rest) = rest.split_at_mut(SOCKET_BUFFER_LEN);
+        let (request, frame) = rest.split_at_mut(PAYLOAD_LEN);
+        Some(Self {
+            rx,
+            tx,
+            request,
+            frame,
+        })
+    }
+}
 const SPI_ACTIVE_WINDOW: Duration = Duration::from_secs(1);
 const ACTIVE_SPI_PACKET_INTERVAL: Duration = Duration::from_millis(20);
 
@@ -41,11 +68,16 @@ pub fn start(
     clk: AnyPin<'static>,
     dio: AnyPin<'static>,
     stack: Option<NetStack<'static>>,
+    memory: &'static mut [u8],
 ) {
     let pins = Pins::new(clk, dio);
     spawner.spawn(control(router, stack).expect("probe control task is spawned once"));
+    let Some(buffers) = Buffers::new(memory) else {
+        log::warn!("Wireless SWD needs {MEMORY_LEN} bytes of PSRAM; it is off");
+        return;
+    };
     if let Some(stack) = stack {
-        spawner.spawn(serve(stack, pins).expect("probe task is spawned once"));
+        spawner.spawn(serve(stack, pins, buffers).expect("probe task is spawned once"));
     }
 }
 
@@ -92,7 +124,7 @@ fn apply(request: ProbeRequest, stack: Option<NetStack<'static>>, now: Instant) 
 }
 
 #[embassy_executor::task]
-async fn serve(stack: NetStack<'static>, mut pins: Pins) {
+async fn serve(stack: NetStack<'static>, mut pins: Pins, mut buffers: Buffers) {
     let mut arm = ARM.wait().await;
     loop {
         if let Some(deadline) = arm {
@@ -103,7 +135,7 @@ async fn serve(stack: NetStack<'static>, mut pins: Pins) {
                 select3(
                     Timer::at(deadline),
                     stack.wait_config_down(),
-                    listen(stack, &mut pins),
+                    listen(stack, &mut pins, &mut buffers),
                 ),
             )
             .await
@@ -116,15 +148,19 @@ async fn serve(stack: NetStack<'static>, mut pins: Pins) {
     }
 }
 
-async fn listen(stack: NetStack<'static>, pins: &mut Pins) -> ! {
-    let mut rx = [0; HEADER_LEN + PAYLOAD_LEN];
-    let mut tx = [0; HEADER_LEN + PAYLOAD_LEN];
+async fn listen(stack: NetStack<'static>, pins: &mut Pins, buffers: &mut Buffers) -> ! {
+    let Buffers {
+        rx,
+        tx,
+        request,
+        frame,
+    } = buffers;
     loop {
-        let mut socket = TcpSocket::new(stack, &mut rx, &mut tx);
+        let mut socket = TcpSocket::new(stack, &mut rx[..], &mut tx[..]);
         socket.set_nagle_enabled(false);
         socket.set_timeout(Some(Duration::from_secs(30)));
         if socket.accept(PORT).await.is_ok() {
-            session(&mut socket, pins).await;
+            session(&mut socket, pins, &mut request[..], &mut frame[..]).await;
             // The DAP pin adapters have already been dropped. Give TCP a
             // chance to send any queued response and its FIN.
             socket.close();
@@ -134,12 +170,15 @@ async fn listen(stack: NetStack<'static>, pins: &mut Pins) -> ! {
     }
 }
 
-async fn session(socket: &mut TcpSocket<'_>, pins: &mut Pins) {
+async fn session(
+    socket: &mut TcpSocket<'_>,
+    pins: &mut Pins,
+    request: &mut [u8],
+    frame: &mut [u8],
+) {
     let clock = pins::default_delay();
     let mut dap = pins.session(&clock);
     let mut header = [0; HEADER_LEN];
-    let mut request = [0; PAYLOAD_LEN];
-    let mut frame = [0; HEADER_LEN + PAYLOAD_LEN];
     let mut spi_slots = SPI_LINK_SLOTS.load(Ordering::Relaxed);
     let mut last_spi = Instant::now();
     let mut last_reply = last_spi;

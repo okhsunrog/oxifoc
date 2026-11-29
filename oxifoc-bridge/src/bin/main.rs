@@ -69,6 +69,16 @@ async fn main(spawner: Spawner) -> ! {
             (start, size) => unsafe { core::slice::from_raw_parts_mut(start, size) },
         }
     };
+    // The wireless SWD probe's buffers come from the PSRAM too: internal RAM
+    // is the main stack's, which they overflowed.
+    #[cfg(feature = "swd-probe")]
+    let (probe_memory, recording_memory) = {
+        let split = recording_memory
+            .len()
+            .saturating_sub(oxifoc_bridge::probe::MEMORY_LEN);
+        let (recording, probe) = recording_memory.split_at_mut(split);
+        (probe, recording)
+    };
     let timer = TimerGroup::new(p.TIMG0);
     esp_rtos::start(timer.timer0);
     // Without a radio the generator has no entropy of its own; the ADC's
@@ -225,7 +235,7 @@ async fn main(spawner: Spawner) -> ! {
         transport::tcp::start(spawner, stack, network);
     }
     #[cfg(feature = "swd-probe")]
-    oxifoc_bridge::probe::start(spawner, stack, swclk, swdio, network);
+    oxifoc_bridge::probe::start(spawner, stack, swclk, swdio, network, probe_memory);
     #[cfg(feature = "ota")]
     oxifoc_bridge::ota::start(spawner, stack, flash);
     log::info!(

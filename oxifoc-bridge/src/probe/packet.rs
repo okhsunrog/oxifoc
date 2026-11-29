@@ -3,7 +3,7 @@
 
 use dap_rs::dap::{Command, DapInfoID};
 
-use super::framing::PACKET_SIZE;
+use super::framing::{PACKET_COUNT, PACKET_SIZE};
 
 const SWD_READ: u8 = 1 << 1;
 const DAP_OK: u8 = 0;
@@ -83,8 +83,14 @@ pub fn ok(response: &mut [u8], command: u8) -> usize {
 }
 
 pub fn mask_capabilities(command: Command, request: &[u8], response: &mut [u8]) {
-    if command == Command::DAP_Info && request[1] == DapInfoID::Capabilities as u8 {
+    if command != Command::DAP_Info {
+        return;
+    }
+    if request[1] == DapInfoID::Capabilities as u8 {
         response[2] &= 0x01;
+    } else if request[1] == DapInfoID::MaxPacketCount as u8 {
+        // dap-rs answers 1 for its USB transport.
+        response[2] = PACKET_COUNT;
     }
 }
 

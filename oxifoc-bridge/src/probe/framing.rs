@@ -3,7 +3,11 @@
 
 pub const PORT: u16 = 4441;
 pub const HEADER_LEN: usize = 8;
-pub const PACKET_SIZE: u16 = 128;
+pub const PACKET_SIZE: u16 = 1024;
+/// Requests a client may send before reading the first reply. They wait in
+/// the TCP socket's buffers, sized for this many requests and replies, so a
+/// round trip over Wi-Fi carries several of them.
+pub const PACKET_COUNT: u8 = 4;
 const SIGNATURE: [u8; 4] = *b"DAP\0";
 const REQUEST: u8 = 1;
 const RESPONSE: u8 = 2;
@@ -42,7 +46,7 @@ mod tests {
         for header in [
             *b"BAD\0\x01\x00\x01\x00",
             *b"DAP\0\x00\x00\x01\x00",
-            *b"DAP\0\x81\x00\x01\x00",
+            *b"DAP\0\x01\x04\x01\x00",
             *b"DAP\0\x01\x01\x01\x00",
             *b"DAP\0\x01\x00\x02\x00",
             *b"DAP\0\x01\x00\x01\x01",
