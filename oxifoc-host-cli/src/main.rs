@@ -12,6 +12,7 @@ mod diag;
 mod maneuver;
 mod pairing;
 mod recording;
+mod swd_flash;
 mod swd_probe;
 mod watch;
 
@@ -301,6 +302,13 @@ enum Command {
     Ota {
         #[command(subcommand)]
         action: bridge_ota::OtaCommand,
+    },
+    /// Program the controller from the bridge over its SWD pins: the image
+    /// goes to the bridge, which erases, writes, verifies and resets the
+    /// controller itself. Stop the motor first: the controller is reset.
+    SwdFlash {
+        /// Controller ELF; its loadable flash contents are programmed
+        elf: PathBuf,
     },
     /// Arm or disarm the bridge’s wireless SWD probe over USB
     SwdProbe {
@@ -692,13 +700,19 @@ fn main() -> Result<()> {
     let mut cfg = build_config(&cli)?;
     cfg.bridge_only = matches!(
         cli.command,
-        Command::Ota { .. } | Command::SwdProbe { .. } | Command::Pairing { .. }
+        Command::Ota { .. }
+            | Command::SwdProbe { .. }
+            | Command::SwdFlash { .. }
+            | Command::Pairing { .. }
     );
     let runtime = start_host(cfg);
 
     let wait = Duration::from_secs(cli.wait_secs);
     if let Command::Ota { action } = cli.command {
         return bridge_ota::run(&runtime, action, wait, json);
+    }
+    if let Command::SwdFlash { elf } = &cli.command {
+        return swd_flash::run(&runtime, elf, wait, json);
     }
     if let Command::SwdProbe { action } = cli.command {
         return swd_probe::run(&runtime, action, wait, json);
@@ -734,7 +748,12 @@ fn main() -> Result<()> {
     }
 
     match cli.command {
-        Command::List | Command::SwdProbe { .. } | Command::Ota { .. } => unreachable!(), // Handled above
+        Command::List
+        | Command::SwdProbe { .. }
+        | Command::SwdFlash { .. }
+        | Command::Ota { .. } => {
+            unreachable!() // Handled above
+        }
         Command::Info => {
             let info = record::latest_hw_info(&runtime)
                 .context("no hardware info received — device not connected?")?;

@@ -4853,6 +4853,7 @@ dependencies = [
  "clap",
  "crossbeam-channel",
  "heapless 0.9.3",
+ "object 0.39.1",
  "oxifoc-core",
  "oxifoc-host-lib",
  "parquet",

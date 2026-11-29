@@ -347,6 +347,31 @@ Keep this in mind on every first flash of a new image.
    detection and Hall calibration. Use a bounded first spin and review the
    capture before changing controller or power-source limits.
 
+## Programming from the bridge
+
+```sh
+oxifoc-host-cli swd-flash oxifoc-f405/target/vesc6-mk5/thumbv7em-none-eabihf/release/oxifoc-f405
+```
+
+The bridge programs the controller over the same SWD pins as the
+wireless probe, without Wi-Fi and without arming. The CLI sends the ELF's
+loadable flash contents, one contiguous image, to the bridge over any of
+its links. The bridge keeps the image in its PSRAM and checks it against
+the SHA-256 the CLI sent. It then:
+1. resets the controller into a halt;
+2. erases only the sectors the image covers;
+3. writes the image word by word through the AHB-AP, with the flash
+   controller in 32-bit mode and no flash algorithm on the target;
+4. reads the image back against the digest;
+5. resets the controller.
+
+It refuses images that reach the configuration sectors 10 and 11, which
+therefore keep the stored settings. A 461 KiB image takes about 20 s: 2.3 s
+of upload over USB and 17.4 s of erase, program and verify on the bridge.
+The probe pins are busy while a wireless SWD session holds them, and the
+command then fails with `Busy`. **Stop the motor first**: the controller is
+reset.
+
 ## Wireless SWD
 
 Connect the MK5 SWCLK and SWDIO pads to the bridge's probe pins, GPIO4

@@ -19,7 +19,9 @@ use oxifoc_core::{
 
 use crate::transport::Stack;
 
+mod flash;
 mod framing;
+mod local;
 mod packet;
 mod pins;
 
@@ -30,8 +32,13 @@ use pins::Pins;
 const PAYLOAD_LEN: usize = PACKET_SIZE as usize;
 const SOCKET_BUFFER_LEN: usize = PACKET_COUNT as usize * (HEADER_LEN + PAYLOAD_LEN);
 
-/// Bytes of memory the probe needs for its socket and session buffers.
-pub const MEMORY_LEN: usize = 2 * SOCKET_BUFFER_LEN + PAYLOAD_LEN + HEADER_LEN + PAYLOAD_LEN;
+/// Memory the TCP probe needs for its socket and session buffers.
+const TCP_MEMORY_LEN: usize = 2 * SOCKET_BUFFER_LEN + PAYLOAD_LEN + HEADER_LEN + PAYLOAD_LEN;
+/// PSRAM the probe takes: the TCP probe's buffers and the flasher's image.
+pub const MEMORY_LEN: usize = TCP_MEMORY_LEN + flash::MEMORY_LEN;
+
+/// The probe pins, shared by the TCP probe's sessions and the flasher.
+type PinsLock = embassy_sync::mutex::Mutex<CriticalSectionRawMutex, Pins>;
 
 /// The socket's and the session's buffers, in memory handed over at start.
 struct Buffers {
@@ -43,7 +50,7 @@ struct Buffers {
 
 impl Buffers {
     fn new(memory: &'static mut [u8]) -> Option<Self> {
-        let memory = memory.get_mut(..MEMORY_LEN)?;
+        let memory = memory.get_mut(..TCP_MEMORY_LEN)?;
         let (rx, rest) = memory.split_at_mut(SOCKET_BUFFER_LEN);
         let (tx, rest) = rest.split_at_mut(SOCKET_BUFFER_LEN);
         let (request, frame) = rest.split_at_mut(PAYLOAD_LEN);
@@ -68,10 +75,14 @@ pub fn start(
     stack: Option<NetStack<'static>>,
     memory: &'static mut [u8],
 ) {
-    let pins = Pins::new(clk, dio);
+    static PINS: static_cell::StaticCell<PinsLock> = static_cell::StaticCell::new();
+    let pins = PINS.init(PinsLock::new(Pins::new(clk, dio)));
     spawner.spawn(control(router, stack).expect("probe control task is spawned once"));
-    let Some(buffers) = Buffers::new(memory) else {
-        log::warn!("Wireless SWD needs {MEMORY_LEN} bytes of PSRAM; it is off");
+    let split = memory.len().min(TCP_MEMORY_LEN);
+    let (tcp_memory, flash_memory) = memory.split_at_mut(split);
+    flash::start(spawner, router, pins, flash_memory);
+    let Some(buffers) = Buffers::new(tcp_memory) else {
+        log::warn!("Wireless SWD needs {TCP_MEMORY_LEN} bytes of PSRAM; it is off");
         return;
     };
     if let Some(stack) = stack {
@@ -122,7 +133,7 @@ fn apply(request: ProbeRequest, stack: Option<NetStack<'static>>, now: Instant) 
 }
 
 #[embassy_executor::task]
-async fn serve(stack: NetStack<'static>, mut pins: Pins, mut buffers: Buffers) {
+async fn serve(stack: NetStack<'static>, pins: &'static PinsLock, mut buffers: Buffers) {
     let mut arm = ARM.wait().await;
     loop {
         if let Some(deadline) = arm {
@@ -133,7 +144,7 @@ async fn serve(stack: NetStack<'static>, mut pins: Pins, mut buffers: Buffers) {
                 select3(
                     Timer::at(deadline),
                     stack.wait_config_down(),
-                    listen(stack, &mut pins, &mut buffers),
+                    listen(stack, pins, &mut buffers),
                 ),
             )
             .await
@@ -146,7 +157,7 @@ async fn serve(stack: NetStack<'static>, mut pins: Pins, mut buffers: Buffers) {
     }
 }
 
-async fn listen(stack: NetStack<'static>, pins: &mut Pins, buffers: &mut Buffers) -> ! {
+async fn listen(stack: NetStack<'static>, pins: &'static PinsLock, buffers: &mut Buffers) -> ! {
     let Buffers {
         rx,
         tx,
@@ -158,7 +169,9 @@ async fn listen(stack: NetStack<'static>, pins: &mut Pins, buffers: &mut Buffers
         socket.set_nagle_enabled(false);
         socket.set_timeout(Some(Duration::from_secs(30)));
         if socket.accept(PORT).await.is_ok() {
-            session(&mut socket, pins, &mut request[..], &mut frame[..]).await;
+            // The flasher holds the pins while it programs.
+            let mut pins = pins.lock().await;
+            session(&mut socket, &mut pins, &mut request[..], &mut frame[..]).await;
             // The DAP pin adapters have already been dropped. Give TCP a
             // chance to send any queued response and its FIN.
             socket.close();

@@ -47,7 +47,7 @@ mod tests {
             *b"BAD\0\x01\x00\x01\x00",
             *b"DAP\0\x00\x00\x01\x00",
             *b"DAP\0\x01\x04\x01\x00",
-            *b"DAP\0\x01\x01\x01\x00",
+            *b"DAP\0\xff\xff\x01\x00",
             *b"DAP\0\x01\x00\x02\x00",
             *b"DAP\0\x01\x00\x01\x01",
         ] {

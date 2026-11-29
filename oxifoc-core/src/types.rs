@@ -734,6 +734,8 @@ pub struct TelemetryConfigAck {
 /// per-category history since boot.
 /// `DiagRequest::Startup` answers the sensorless start counters and the
 /// trace of the last start (`StartupDiag`).
+/// The bridge serves `cmd/swd_flash`: it takes a controller image into its
+/// PSRAM and programs it over SWD itself.
 pub const ICD_PROTO_VERSION: u16 = 24;
 
 /// Current feedback and host enrichment use all three measured shunts.
@@ -1537,3 +1539,6 @@ pub mod swd_probe;
 
 /// Over-the-air updates of the bridge firmware.
 pub mod bridge_ota;
+
+/// Programming the controller's flash from the bridge over SWD.
+pub mod swd_flash;

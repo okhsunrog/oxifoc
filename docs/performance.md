@@ -254,16 +254,18 @@ committed.
    cycles between runs, so a claim about it needs long phases and repeats.
    Keep the fast-telemetry rate identical; a slow host (Raspberry Pi 3) cannot
    keep up with native-rate capture, so both capture at 1 kHz.
-4. `scripts/isr_bench.sh ELF MANEUVER OUT` does steps 2–4: it flashes with
-   `OXIFOC_MK5_PROBE` (a wired probe at 4 MHz SWD, retrying at 1 MHz, about
-   33 s; or the bridge's wireless probe `tcp://cmsis-dap@HOST`, about 150 s, which
-   it arms for the flash and disarms before the maneuver), resets, waits 5 s
-   and runs the maneuver with the host CLI (`OXIFOC_HOST_CLI`, default
-   `oxifoc-host-cli` on `PATH`; `OXIFOC_BRIDGE_SERIAL` selects the bridge).
-   The CLI polls the `req/diag` windows over its own connection, so nothing
-   touches the core during motion: an RTT attach over the wireless probe had
-   tripped the command deadman. It leaves `OUT.json` (the report with
-   `diag.windows`) and the capture.
+4. `scripts/isr_bench.sh ELF MANEUVER OUT` does steps 2–4. First it flashes,
+   according to `OXIFOC_MK5_PROBE`:
+   - `bridge` (or a wireless selector): the bridge programs the controller
+     itself with `swd-flash`, about 20 s;
+   - a wired probe: at 4 MHz SWD, retrying at 1 MHz, about 33 s.
+
+   Then it resets, waits 5 s and runs the maneuver with the host CLI
+   (`OXIFOC_HOST_CLI`, default `oxifoc-host-cli` on `PATH`;
+   `OXIFOC_BRIDGE_SERIAL` selects the bridge). The CLI polls the `req/diag`
+   windows over its own connection, so nothing touches the core during
+   motion. It leaves `OUT.json` (the report with `diag.windows`) and the
+   capture.
 5. Summarise with `uv run --no-project python -B scripts/isr_windows.py OUT.json...`.
    It drops windows shortened by a debugger halt and reports, per run, the
    stopped average (idle and while telemetry streams) and each motion phase
