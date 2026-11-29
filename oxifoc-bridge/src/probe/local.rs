@@ -33,14 +33,14 @@ const ACK_OK: u8 = 1;
 #[derive(Debug, Clone, Copy)]
 pub struct LinkError;
 
-pub struct Local<'s, 'p> {
-    dap: &'s mut Session<'p>,
+pub struct Local<'s> {
+    dap: &'s mut Session,
     request: &'s mut [u8],
     response: &'s mut [u8],
 }
 
-impl<'s, 'p> Local<'s, 'p> {
-    pub fn new(dap: &'s mut Session<'p>, request: &'s mut [u8], response: &'s mut [u8]) -> Self {
+impl<'s> Local<'s> {
+    pub fn new(dap: &'s mut Session, request: &'s mut [u8], response: &'s mut [u8]) -> Self {
         Self {
             dap,
             request,

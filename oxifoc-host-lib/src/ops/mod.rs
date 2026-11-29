@@ -14,6 +14,7 @@ pub mod fault;
 pub mod pairing;
 pub mod phase;
 pub mod recording;
+pub mod swd_dap;
 pub mod swd_flash;
 pub mod swd_probe;
 pub mod telemetry;

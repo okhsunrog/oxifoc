@@ -1542,3 +1542,6 @@ pub mod bridge_ota;
 
 /// Programming the controller's flash from the bridge over SWD.
 pub mod swd_flash;
+
+/// CMSIS-DAP packets to the bridge's SWD probe over Ergot.
+pub mod swd_dap;

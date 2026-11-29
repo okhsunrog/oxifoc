@@ -1,6 +1,6 @@
 //! ESP HAL adapter for dap-rs's GPIO bit-banger.
 
-use core::cell::Cell;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use dap_rs::{
     dap::{Dap, DapLeds, DelayNs, HostStatus},
@@ -22,7 +22,8 @@ use super::{framing::PACKET_SIZE, packet::DEFAULT_CLOCK_HZ};
 /// take a few cycles where a HAL call took dozens.
 pub struct Pins {
     clk: Flex<'static>,
-    dio: Flex<'static>,
+    /// Held so the pin stays configured as a GPIO; driven by `dio_mask`.
+    _dio: Flex<'static>,
     clk_mask: u32,
     dio_mask: u32,
 }
@@ -43,60 +44,57 @@ impl Pins {
         clk.set_low();
         Self {
             clk,
-            dio,
+            _dio: dio,
             clk_mask,
             dio_mask,
         }
     }
 
-    pub fn session<'p>(&'p mut self, clock: &'p Cell<u32>) -> Session<'p> {
+    /// A bit-banger on these pins at the default clock. It drives them by
+    /// their masks and keeps no borrow: whoever holds `&mut Pins` (the
+    /// probe's pin lock) owns the session too.
+    pub fn session(&mut self) -> Session {
         // SWCLK idles low until the client starts the SWD link.
         self.clk.set_low();
+        set_clock(DEFAULT_CLOCK_HZ);
         let adapter = BitbangAdapter::new(
             IoPin::NONE, // NRST is unavailable. Use the target's SYSRESETREQ.
             IoPin::NONE,
-            IoPin::new(&mut self.dio, self.dio_mask),
-            IoPin::new(&mut self.clk, self.clk_mask),
+            IoPin::new(self.dio_mask),
+            IoPin::new(self.clk_mask),
             IoPin::NONE,
-            SckDelay::new(clock),
+            SckDelay::new(),
             &mut [],
         );
         Dap::new(adapter, NoLeds, Delay::new(), NoSwo, "2.1.0", PACKET_SIZE)
     }
 }
 
-pub type Session<'p> = Dap<
+pub type Session = Dap<
     'static,
-    BitbangAdapter<IoPin<'p>, SckDelay<'p>>,
+    BitbangAdapter<IoPin, SckDelay>,
     NoLeds,
     Delay,
-    JtagAdapter<IoPin<'p>, SckDelay<'p>>,
-    SwdAdapter<IoPin<'p>, SckDelay<'p>>,
+    JtagAdapter<IoPin, SckDelay>,
+    SwdAdapter<IoPin, SckDelay>,
     NoSwo,
 >;
 
-/// One pin of the bit-banger, or none (`mask` 0) for the lines this board
-/// does not wire. The `Flex` borrow keeps the pin configured as a GPIO.
-pub struct IoPin<'p> {
-    _pin: Option<&'p mut Flex<'static>>,
+/// One pin of the bit-banger by its GPIO mask, or none (`mask` 0) for the
+/// lines this board does not wire.
+pub struct IoPin {
     mask: u32,
 }
 
-impl<'p> IoPin<'p> {
-    const NONE: Self = Self {
-        _pin: None,
-        mask: 0,
-    };
+impl IoPin {
+    const NONE: Self = Self { mask: 0 };
 
-    fn new(pin: &'p mut Flex<'static>, mask: u32) -> Self {
-        Self {
-            _pin: Some(pin),
-            mask,
-        }
+    fn new(mask: u32) -> Self {
+        Self { mask }
     }
 }
 
-impl InputOutputPin for IoPin<'_> {
+impl InputOutputPin for IoPin {
     #[inline(always)]
     fn set_as_output(&mut self) {
         if self.mask != 0 {
@@ -138,7 +136,7 @@ impl InputOutputPin for IoPin<'_> {
     }
 }
 
-impl Drop for IoPin<'_> {
+impl Drop for IoPin {
     fn drop(&mut self) {
         // A dropped TCP future releases the bus even without DAP_Disconnect.
         self.set_as_input();
@@ -150,31 +148,37 @@ impl Drop for IoPin<'_> {
 /// between two waits come out of the half-period instead of adding to it.
 /// A wait that finds its deadline passed (an interrupt, a slow stretch)
 /// starts the count again from now.
-pub struct SckDelay<'p> {
-    half_cycles: &'p Cell<u32>,
+pub struct SckDelay {
     deadline: u32,
 }
 
-impl<'p> SckDelay<'p> {
-    fn new(half_cycles: &'p Cell<u32>) -> Self {
+impl SckDelay {
+    fn new() -> Self {
         Self {
-            half_cycles,
             deadline: mcycle::read() as u32,
         }
     }
 }
 
-pub fn half_cycles(hz: u32) -> u32 {
+/// CPU cycles per SWCLK half-period, for whichever session holds the pins.
+static HALF_CYCLES: AtomicU32 = AtomicU32::new(120);
+
+/// Set SWCLK for the next edge (DAP_SWJ_Clock, or the flasher's rate).
+pub fn set_clock(hz: u32) {
+    HALF_CYCLES.store(half_cycles(hz), Ordering::Relaxed);
+}
+
+fn half_cycles(hz: u32) -> u32 {
     clock::cpu_clock().as_hz().div_ceil(2 * hz)
 }
 
-impl DelayNs for SckDelay<'_> {
+impl DelayNs for SckDelay {
     fn delay_ns(&mut self, ns: u32) {
         Delay::new().delay_ns(ns);
     }
 }
 
-impl DelayCycles for SckDelay<'_> {
+impl DelayCycles for SckDelay {
     fn cpu_clock(&self) -> u32 {
         clock::cpu_clock().as_hz()
     }
@@ -183,7 +187,9 @@ impl DelayCycles for SckDelay<'_> {
     fn delay_cycles(&mut self, _cycles: u32) {
         // Apply a DAP_SWJ_Clock change to the next edge. The generic adapter
         // updates its own delay only when it processes a sequence command.
-        let target = self.deadline.wrapping_add(self.half_cycles.get());
+        let target = self
+            .deadline
+            .wrapping_add(HALF_CYCLES.load(Ordering::Relaxed));
         let now = mcycle::read() as u32;
         if (now.wrapping_sub(target) as i32) >= 0 {
             self.deadline = now;
@@ -194,10 +200,6 @@ impl DelayCycles for SckDelay<'_> {
         }
         self.deadline = target;
     }
-}
-
-pub fn default_delay() -> Cell<u32> {
-    Cell::new(half_cycles(DEFAULT_CLOCK_HZ))
 }
 
 pub struct NoLeds;

@@ -6,7 +6,7 @@
 //! sectors the image covers are erased, and nothing at or past the
 //! configuration sectors (10 and 11) is accepted.
 
-use core::{cell::Cell, cell::RefCell, pin::pin};
+use core::{cell::RefCell, pin::pin};
 
 use embassy_executor::Spawner;
 use embassy_futures::yield_now;
@@ -308,8 +308,8 @@ impl From<LinkError> for SwdFlashError {
 }
 
 async fn run(pins: &mut pins::Pins, scratch: &mut [u8], job: &Job) -> Result<(), SwdFlashError> {
-    let clock = Cell::new(pins::half_cycles(CLOCK_HZ));
-    let mut dap = pins.session(&clock);
+    let mut dap = pins.session();
+    pins::set_clock(CLOCK_HZ);
     let (request, response) = scratch.split_at_mut(SCRATCH_LEN / 2);
     let mut link = Local::new(&mut dap, request, response);
     let result = flash(&mut link, job).await;
@@ -317,7 +317,7 @@ async fn run(pins: &mut pins::Pins, scratch: &mut [u8], job: &Job) -> Result<(),
     result
 }
 
-async fn flash(link: &mut Local<'_, '_>, job: &Job) -> Result<(), SwdFlashError> {
+async fn flash(link: &mut Local<'_>, job: &Job) -> Result<(), SwdFlashError> {
     link.connect()?;
     reset_and_halt(link).await?;
     let image = &job.image[..job.length as usize];
@@ -398,7 +398,7 @@ async fn flash(link: &mut Local<'_, '_>, job: &Job) -> Result<(), SwdFlashError>
 
 /// Reset the controller into a halt at its reset vector: the firmware stops
 /// and its peripherals (the gate PWM included) return to reset state.
-async fn reset_and_halt(link: &mut Local<'_, '_>) -> Result<(), SwdFlashError> {
+async fn reset_and_halt(link: &mut Local<'_>) -> Result<(), SwdFlashError> {
     link.write32(DHCSR, DBGKEY | C_DEBUGEN | C_HALT)?;
     let demcr = link.read32(DEMCR)?;
     link.write32(DEMCR, demcr | VC_CORERESET)?;
@@ -418,7 +418,7 @@ async fn reset_and_halt(link: &mut Local<'_, '_>) -> Result<(), SwdFlashError> {
     }
 }
 
-fn check_errors(link: &mut Local<'_, '_>) -> Result<(), SwdFlashError> {
+fn check_errors(link: &mut Local<'_>) -> Result<(), SwdFlashError> {
     let status = link.read32(FLASH_SR)?;
     if status & SR_ERRORS != 0 {
         return Err(SwdFlashError::Flash { status });
@@ -426,7 +426,7 @@ fn check_errors(link: &mut Local<'_, '_>) -> Result<(), SwdFlashError> {
     Ok(())
 }
 
-async fn wait_idle(link: &mut Local<'_, '_>, limit: Duration) -> Result<(), SwdFlashError> {
+async fn wait_idle(link: &mut Local<'_>, limit: Duration) -> Result<(), SwdFlashError> {
     let deadline = Instant::now() + limit;
     loop {
         let status = link.read32(FLASH_SR)?;

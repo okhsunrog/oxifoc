@@ -19,6 +19,7 @@ use oxifoc_core::{
 
 use crate::transport::Stack;
 
+mod dap;
 mod flash;
 mod framing;
 mod local;
@@ -35,7 +36,9 @@ const SOCKET_BUFFER_LEN: usize = PACKET_COUNT as usize * (HEADER_LEN + PAYLOAD_L
 /// Memory the TCP probe needs for its socket and session buffers.
 const TCP_MEMORY_LEN: usize = 2 * SOCKET_BUFFER_LEN + PAYLOAD_LEN + HEADER_LEN + PAYLOAD_LEN;
 /// PSRAM the probe takes: the TCP probe's buffers and the flasher's image.
-pub const MEMORY_LEN: usize = TCP_MEMORY_LEN + flash::MEMORY_LEN;
+pub const MEMORY_LEN: usize = TCP_MEMORY_LEN + DAP_MEMORY_LEN + flash::MEMORY_LEN;
+/// The Ergot CMSIS-DAP server's request copy.
+const DAP_MEMORY_LEN: usize = oxifoc_core::types::swd_dap::PACKET_SIZE;
 
 /// The probe pins, shared by the TCP probe's sessions and the flasher.
 type PinsLock = embassy_sync::mutex::Mutex<CriticalSectionRawMutex, Pins>;
@@ -79,8 +82,14 @@ pub fn start(
     let pins = PINS.init(PinsLock::new(Pins::new(clk, dio)));
     spawner.spawn(control(router, stack).expect("probe control task is spawned once"));
     let split = memory.len().min(TCP_MEMORY_LEN);
-    let (tcp_memory, flash_memory) = memory.split_at_mut(split);
+    let (tcp_memory, rest) = memory.split_at_mut(split);
+    let split = rest.len().min(DAP_MEMORY_LEN);
+    let (dap_memory, flash_memory) = rest.split_at_mut(split);
     flash::start(spawner, router, pins, flash_memory);
+    if dap_memory.len() == DAP_MEMORY_LEN {
+        spawner
+            .spawn(dap::serve(router, pins, dap_memory).expect("SWD DAP server is spawned once"));
+    }
     let Some(buffers) = Buffers::new(tcp_memory) else {
         log::warn!("Wireless SWD needs {TCP_MEMORY_LEN} bytes of PSRAM; it is off");
         return;
@@ -181,14 +190,48 @@ async fn listen(stack: NetStack<'static>, pins: &'static PinsLock, buffers: &mut
     }
 }
 
+/// What one CMSIS-DAP packet came to.
+enum Processed {
+    /// The reply is this many bytes of the response buffer.
+    Done(usize),
+    /// A DAP_Delay: wait this many µs, then reply OK.
+    Delay(u16),
+}
+
+/// Run one request through the probe; `None` for a malformed one, which
+/// ends the session. Shared by the TCP server and `cmd/swd_dap`.
+fn process(dap: &mut pins::Session, request: &mut [u8], response: &mut [u8]) -> Option<Processed> {
+    Some(Processed::Done(match packet::prepare(request)? {
+        Action::Process(command) => {
+            let started = Instant::now();
+            let len = dap.process_command(request, response);
+            crate::diag::note_dap_command(
+                request[0],
+                started.elapsed().as_micros().min(u64::from(u32::MAX)) as u32,
+            );
+            packet::mask_capabilities(command, request, response);
+            len
+        }
+        Action::Delay(us) => return Some(Processed::Delay(us)),
+        Action::Clock(hz) => {
+            pins::set_clock(hz);
+            packet::ok(response, request[0])
+        }
+        Action::Reply(status) => packet::short_reply(response, request[0], status),
+        Action::Unsupported => {
+            response[0] = 0xff;
+            1
+        }
+    }))
+}
+
 async fn session(
     socket: &mut TcpSocket<'_>,
     pins: &mut Pins,
     request: &mut [u8],
     frame: &mut [u8],
 ) {
-    let clock = pins::default_delay();
-    let mut dap = pins.session(&clock);
+    let mut dap = pins.session();
     let mut header = [0; HEADER_LEN];
     loop {
         if Read::read_exact(socket, &mut header).await.is_err() {
@@ -201,34 +244,14 @@ async fn session(
         if Read::read_exact(socket, request).await.is_err() {
             break;
         }
-        let Some(action) = packet::prepare(request) else {
-            break;
-        };
         let response = &mut frame[HEADER_LEN..];
-        let response_len = match action {
-            Action::Process(command) => {
-                let started = Instant::now();
-                let len = dap.process_command(request, response);
-                crate::diag::note_dap_command(
-                    request[0],
-                    started.elapsed().as_micros().min(u64::from(u32::MAX)) as u32,
-                );
-                packet::mask_capabilities(command, request, response);
-                len
-            }
-            Action::Delay(us) => {
+        let response_len = match process(&mut dap, request, response) {
+            Some(Processed::Done(len)) => len,
+            Some(Processed::Delay(us)) => {
                 Timer::after_micros(u64::from(us)).await;
                 packet::ok(response, request[0])
             }
-            Action::Clock(hz) => {
-                clock.set(pins::half_cycles(hz));
-                packet::ok(response, request[0])
-            }
-            Action::Reply(status) => packet::short_reply(response, request[0], status),
-            Action::Unsupported => {
-                response[0] = 0xff;
-                1
-            }
+            None => break,
         };
         frame[..HEADER_LEN].copy_from_slice(&framing::response_header(response_len as u16));
         if Write::write_all(socket, &frame[..HEADER_LEN + response_len])

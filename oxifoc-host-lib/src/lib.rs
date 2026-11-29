@@ -392,6 +392,14 @@ pub enum HostCommand {
         Box<OtaRequest>,
         tokio::sync::oneshot::Sender<Result<(Address, OtaResponse)>>,
     ),
+    /// Send one CMSIS-DAP packet to the bridge's SWD probe.
+    SwdDap(
+        Option<Address>,
+        Box<oxifoc_core::types::swd_dap::SwdDapRequest>,
+        tokio::sync::oneshot::Sender<
+            Result<(Address, oxifoc_core::types::swd_dap::SwdDapResponse)>,
+        >,
+    ),
     /// Send one request to the bridge's controller flasher.
     SwdFlash(
         Option<Address>,
@@ -985,6 +993,13 @@ where
                                 let _ = reply.send(ops::bridge_ota::request_on_link(&stack, target, &req).await);
                                 continue;
                             }
+                            HostCommand::SwdDap(target, req, reply) => {
+                                let stack = stack.clone();
+                                tokio::spawn(async move {
+                                    let _ = reply.send(ops::swd_dap::request_on_link(&stack, target, &req).await);
+                                });
+                                continue;
+                            }
                             HostCommand::SwdFlash(target, req, reply) => {
                                 let stack = stack.clone();
                                 tokio::spawn(async move {
@@ -1226,6 +1241,9 @@ fn reject_unverified_command(cmd: HostCommand) {
             let _ = reply.send(Err(error()));
         }
         HostCommand::SwdFlash(_, _, reply) => {
+            let _ = reply.send(Err(error()));
+        }
+        HostCommand::SwdDap(_, _, reply) => {
             let _ = reply.send(Err(error()));
         }
         HostCommand::SwdProbe(_, reply) => {
@@ -1547,6 +1565,9 @@ async fn handle_non_motor_command<NS>(
         }
         HostCommand::BridgeOta(target, req, reply_tx) => {
             let _ = reply_tx.send(ops::bridge_ota::request_on_link(ns, target, &req).await);
+        }
+        HostCommand::SwdDap(target, req, reply_tx) => {
+            let _ = reply_tx.send(ops::swd_dap::request_on_link(ns, target, &req).await);
         }
         HostCommand::SwdFlash(target, req, reply_tx) => {
             let _ = reply_tx.send(ops::swd_flash::request_on_link(ns, target, &req).await);

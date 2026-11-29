@@ -7,6 +7,7 @@
 //! telemetry into parquet files with full provenance metadata.
 
 mod bridge_ota;
+mod dap_server;
 mod detect;
 mod diag;
 mod maneuver;
@@ -214,6 +215,11 @@ struct Cli {
     )]
     wait_secs: u64,
 
+    /// Also serve the bridge's SWD probe as a CMSIS-DAP/TCP port on
+    /// 127.0.0.1 (see `dap-server`), beside the command
+    #[arg(long, global = true)]
+    dap_port: Option<u16>,
+
     /// Machine-readable output: one JSON document on stdout per command
     #[arg(long, global = true)]
     json: bool,
@@ -309,6 +315,12 @@ enum Command {
     SwdFlash {
         /// Controller ELF; its loadable flash contents are programmed
         elf: PathBuf,
+    },
+    /// Serve the bridge's SWD probe as a local CMSIS-DAP/TCP port for
+    /// probe-rs, carried over the host's link to the bridge
+    DapServer {
+        #[arg(long, default_value_t = 4441)]
+        port: u16,
     },
     /// Arm or disarm the bridge’s wireless SWD probe over USB
     SwdProbe {
@@ -703,6 +715,7 @@ fn main() -> Result<()> {
         Command::Ota { .. }
             | Command::SwdProbe { .. }
             | Command::SwdFlash { .. }
+            | Command::DapServer { .. }
             | Command::Pairing { .. }
     );
     let runtime = start_host(cfg);
@@ -710,6 +723,17 @@ fn main() -> Result<()> {
     let wait = Duration::from_secs(cli.wait_secs);
     if let Command::Ota { action } = cli.command {
         return bridge_ota::run(&runtime, action, wait, json);
+    }
+    if let Command::DapServer { port } = cli.command {
+        return dap_server::run(&runtime.cmd_tx, port);
+    }
+    if let Some(port) = cli.dap_port {
+        let cmd = runtime.cmd_tx.clone();
+        std::thread::spawn(move || {
+            if let Err(error) = dap_server::run(&cmd, port) {
+                eprintln!("CMSIS-DAP server: {error:#}");
+            }
+        });
     }
     if let Command::SwdFlash { elf } = &cli.command {
         return swd_flash::run(&runtime, elf, wait, json);
@@ -751,6 +775,7 @@ fn main() -> Result<()> {
         Command::List
         | Command::SwdProbe { .. }
         | Command::SwdFlash { .. }
+        | Command::DapServer { .. }
         | Command::Ota { .. } => {
             unreachable!() // Handled above
         }
