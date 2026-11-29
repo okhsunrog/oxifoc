@@ -1,6 +1,6 @@
 //! Time-limited CMSIS-DAP/TCP access to the controller's SWD pins.
 
-use core::{pin::pin, sync::atomic::Ordering};
+use core::pin::pin;
 
 use embassy_executor::Spawner;
 use embassy_futures::{
@@ -17,7 +17,7 @@ use oxifoc_core::{
     types::swd_probe::{MAX_ARM_MINUTES, ProbeRequest, ProbeResponse},
 };
 
-use crate::transport::{Stack, spi::SPI_LINK_SLOTS};
+use crate::transport::Stack;
 
 mod framing;
 mod packet;
@@ -55,8 +55,6 @@ impl Buffers {
         })
     }
 }
-const SPI_ACTIVE_WINDOW: Duration = Duration::from_secs(1);
-const ACTIVE_SPI_PACKET_INTERVAL: Duration = Duration::from_millis(20);
 
 // None disarms. Sending a new deadline replaces any existing listener or
 // connection. The request handler is the only writer.
@@ -179,9 +177,6 @@ async fn session(
     let clock = pins::default_delay();
     let mut dap = pins.session(&clock);
     let mut header = [0; HEADER_LEN];
-    let mut spi_slots = SPI_LINK_SLOTS.load(Ordering::Relaxed);
-    let mut last_spi = Instant::now();
-    let mut last_reply = last_spi;
     loop {
         if Read::read_exact(socket, &mut header).await.is_err() {
             break;
@@ -196,18 +191,6 @@ async fn session(
         let Some(action) = packet::prepare(request) else {
             break;
         };
-        let now = Instant::now();
-        let slots = SPI_LINK_SLOTS.load(Ordering::Relaxed);
-        if slots != spi_slots {
-            spi_slots = slots;
-            last_spi = now;
-        }
-        // Even DAP_Info-only traffic delayed Stop ACKs on the live SPI route.
-        // Pace the TCP client during forwarding and allow full rate once
-        // SPI is idle, as it is when the target is halted for programming.
-        if now - last_spi < SPI_ACTIVE_WINDOW {
-            Timer::at(last_reply + ACTIVE_SPI_PACKET_INTERVAL).await;
-        }
         let response = &mut frame[HEADER_LEN..];
         let response_len = match action {
             Action::Process(command) => {
@@ -241,7 +224,6 @@ async fn session(
         {
             break;
         }
-        last_reply = Instant::now();
         // TCP reads can complete immediately when the host queues requests.
         yield_now().await;
     }

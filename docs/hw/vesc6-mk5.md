@@ -418,14 +418,29 @@ window short. Rearming replaces the current TCP session. The deadline,
 disarm, and loss of the Wi-Fi address close the listener.
 
 The bit-banger defaults to a nominal 1 MHz SWCLK. It accepts requested
-rates from 500 kHz and caps them at 1 MHz. GPIO overhead and interrupts
-lower the effective rate. A bridge-timed 256-clock SWJ burst measured
-about 0.42 MHz at the 1 MHz setting. The bridge advertises 128-byte
-CMSIS-DAP packets and yields between commands, so round-trip latency
-limits small reads and flashing throughput. A 432 KiB MK5 image took
-about 2 min 12 s to download and verify on the 5 GHz bench link. SPI, USB,
-and BLE have higher cooperative priority. The bridge also spaces
-DAP replies by at least 20 ms while SPI traffic is active. Wi-Fi and BLE
+rates from 500 kHz to 4 MHz (`--speed 4000`). It drives the pins through
+the GPIO registers and times each half-period against a deadline. At the
+4 MHz setting a 1 KiB block transfer runs at about 0.8 MHz. Interrupts can
+stretch a half-period, which SWD tolerates. The bridge advertises
+1024-byte CMSIS-DAP packets, four at a time. With the target halted, a
+round trip over the 5 GHz bench link takes about 3.4 ms, and four queued
+requests take 5.8 ms. Its buffers come from the PSRAM.
+
+Downloading and verifying the 446 KiB MK5 image takes about 2 min:
+
+| Stage | Time |
+|---|---|
+| Erase | 10 s |
+| Data into the target's RAM | 18 s |
+| Running the flash algorithm | about 200 ms per 1 KiB page, 90 s in total |
+| Read-back verify | 17 s |
+
+The flash algorithm stage is each step of a page (core register writes,
+start, status polls) taking one round trip. SPI, USB and BLE have higher
+cooperative priority than the probe. A 1 KiB transfer holds the bridge's
+executor for up to 15 ms. Through a 120 erad/s run, the probe read 32 KiB
+blocks back to back. The executor never woke more than 20 ms late, and
+the run had no telemetry gaps and no late affirmations. Wi-Fi and BLE
 share the radio.
 
 [C5 dedicated GPIO](https://docs.espressif.com/projects/esp-idf/en/stable/esp32c5/api-reference/peripherals/dedic_gpio.html)
