@@ -3,6 +3,7 @@ export { MotorEditorUi, MotorEditAction } from "motor-parameters.slint";
 import { VerticalBox, HorizontalBox, Button, ComboBox, Slider, CheckBox, SpinBox, TabWidget,
          StandardListView, LineEdit, GroupBox, ScrollView, GridBox, ListView, Palette } from "std-widgets.slint";
 import { PlotWidget } from "plot.slint";
+import { RidePage } from "ride.slint";
 import { OxiButton, OxiField, OxiNumberField, OxiIcon } from "oxifoc-kit.slint";
 import { IconSet } from "@lucide";
 
@@ -337,6 +338,21 @@ export component App inherits Window {
     callback motor-start();
     callback motor-stop();
 
+    // ── Ride screen (active-tab 5) ──
+    in-out property <float> ride-input: 0;       // raw stick position, -1..1
+    in-out property <float> ride-max-cap: 0.3;   // drive fraction cap
+    in-out property <float> ride-brake-cap: 0.5; // brake fraction cap
+    in property <float> ride-fraction: 0;        // last computed command
+    in property <bool> ride-inhibited: false;    // waiting for stick release
+    in property <bool> ride-parking: false;      // brake input → parking brake
+    in property <string> ride-status: "";
+    in property <string> ride-speed-text: "—";
+    in property <string> ride-rpm-text: "—";
+    in property <int> ride-fault-count: 0;
+    in property <string> ride-failsafe-text: "—";
+    callback ride-input-changed();
+    callback ride-stop();
+
     // ═══════════════════════════════════════════
     //  Connection Page
     // ═══════════════════════════════════════════
@@ -618,7 +634,7 @@ export component App inherits Window {
     //  Main Page
     // ═══════════════════════════════════════════
     main-page := FocusScope {
-        visible: root.page == "main";
+        visible: root.page == "main" && root.active-tab != 5;
         capture-key-pressed(event) => {
             if (event.text == Key.Escape && root.return-layout >= 1) {
                 root.restore-chart-layout();
@@ -795,6 +811,7 @@ export component App inherits Window {
                     }
                 }
                 if !root.editing-motor : Rectangle { horizontal-stretch: 1; }
+                Button { text: "Ride"; primary: root.active-tab == 5; clicked => { root.active-tab = 5; } }
                 Button { text: "Monitor"; primary: root.active-tab == 0; clicked => { root.active-tab = 0; } }
                 Button { text: "Config"; primary: root.active-tab == 1; clicked => { root.active-tab = 1; } }
                 Button { text: "Detect"; primary: root.active-tab == 2; clicked => { root.active-tab = 2; } }
@@ -1387,4 +1404,29 @@ export component App inherits Window {
         } // end content Rectangle
         } // end main page layout
     } // end main-page
+
+    if root.page == "main" && root.active-tab == 5 : RidePage {
+        width: parent.width;
+        height: parent.height;
+        connected: root.is-connected;
+        device-name: root.device-hw;
+        speed-text: root.ride-speed-text;
+        rpm-text: root.ride-rpm-text;
+        vbus-text: root.vbus-text;
+        temp-text: root.temp-text;
+        fault-count: root.ride-fault-count;
+        failsafe-text: root.ride-failsafe-text;
+        state-text: root.motor-state-text;
+        status-text: root.ride-status;
+        fraction: root.ride-fraction;
+        inhibited: root.ride-inhibited;
+        parking: root.ride-parking;
+        input <=> root.ride-input;
+        max-cap <=> root.ride-max-cap;
+        brake-cap <=> root.ride-brake-cap;
+        input-changed => { root.ride-input-changed(); }
+        stop => { root.ride-stop(); }
+        tools => { root.active-tab = 0; }
+        disconnect => { root.disconnect-device(); }
+    }
 }

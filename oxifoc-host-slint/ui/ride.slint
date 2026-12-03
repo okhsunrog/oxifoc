@@ -1,0 +1,252 @@
+import { Button, Slider } from "std-widgets.slint";
+
+// Big spring-loaded thumb throttle. The touch-down point is neutral: dragging
+// up drives, dragging down brakes, lifting the finger returns to 0 at once.
+// A stray tap therefore never commands torque. `input` is the raw stick
+// position in -1..1; the Rust side applies deadband, caps and rate limiting.
+component ThrottleStick inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <bool> inhibited: false;
+    in-out property <float> input: 0;
+    callback input-changed();
+
+    // Finger travel for full deflection.
+    property <length> full-scale: max(self.height * 0.4, 80px);
+    property <length> start-y: 0;
+    property <length> knob-size: min(self.width * 0.7, 120px);
+    property <length> travel: self.height / 2 - self.knob-size / 2 - 8px;
+    property <length> knob-center: self.height / 2 - root.input * root.travel;
+
+    function set-input(v: float) {
+        if (v != root.input) {
+            root.input = v;
+            root.input-changed();
+        }
+    }
+
+    changed enabled => {
+        if (!root.enabled) { root.set-input(0); }
+    }
+
+    border-radius: 18px;
+    border-width: 2px;
+    border-color: ta.pressed ? #6ff5e6 : #30485e;
+    background: #0f1828;
+    clip: true;
+
+    // Drive (top) and brake (bottom) halves.
+    Rectangle {
+        y: 0; height: parent.height / 2;
+        background: #239e75.transparentize(0.86);
+    }
+    Rectangle {
+        y: parent.height / 2; height: parent.height / 2;
+        background: #d94b4b.transparentize(0.86);
+    }
+    Text {
+        y: 14px; width: parent.width; horizontal-alignment: center;
+        text: "DRIVE ▲"; color: #239e75; font-size: 16px; font-weight: 700;
+    }
+    Text {
+        y: parent.height - 14px - self.height; width: parent.width; horizontal-alignment: center;
+        text: "BRAKE ▼"; color: #d94b4b; font-size: 16px; font-weight: 700;
+    }
+    // Deflection bar from center to the knob.
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        width: parent.width * 0.22;
+        y: min(root.knob-center, parent.height / 2);
+        height: abs(root.knob-center - parent.height / 2);
+        background: root.input >= 0 ? #239e75 : #d94b4b;
+        border-radius: 6px;
+    }
+    // Neutral line.
+    Rectangle {
+        y: parent.height / 2 - 1px; height: 2px;
+        background: #9dc3da.transparentize(0.5);
+    }
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.knob-center - self.height / 2;
+        width: root.knob-size; height: root.knob-size;
+        border-radius: self.width / 2;
+        background: !root.enabled ? #3a4656 : root.inhibited ? #bb7d11 : ta.pressed ? #6ff5e6 : #25344a;
+        border-width: 2px;
+        border-color: #eaf9ff.transparentize(0.6);
+        Text {
+            text: !root.enabled ? "—" : root.inhibited ? "release" : round(root.input * 100) + "%";
+            color: ta.pressed && root.enabled && !root.inhibited ? #0b1321 : #eaf9ff;
+            font-size: 18px; font-weight: 700;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.start-y = self.pressed-y;
+                root.set-input(0);
+            } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                root.set-input(0);
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.set-input(clamp((root.start-y - self.mouse-y) / root.full-scale, -1, 1));
+            }
+        }
+    }
+}
+
+component RideValue inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <color> value-color: #eaf9ff;
+    in property <length> value-size: 20px;
+    border-radius: 8px;
+    background: #141e2e;
+    min-height: 52px;
+    VerticalLayout {
+        padding: 6px;
+        spacing: 1px;
+        Text { text: root.label; font-size: 11px; color: #9dc3da; overflow: elide; }
+        Text { text: root.value; font-size: root.value-size; font-weight: 700; color: root.value-color; overflow: elide; }
+    }
+}
+
+component CapRow inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <float> value;
+    callback changed-value();
+    spacing: 8px;
+    Text { text: root.label; width: 78px; vertical-alignment: center; color: #9dc3da; }
+    Slider {
+        minimum: 0.1; maximum: 1.0; step: 0.05;
+        value <=> root.value;
+        changed(v) => { root.changed-value(); }
+    }
+    Text {
+        text: round(root.value * 100) + "%"; width: 48px;
+        horizontal-alignment: right; vertical-alignment: center; font-weight: 700;
+    }
+}
+
+export component RidePage inherits Rectangle {
+    in property <bool> connected;
+    in property <string> device-name;
+    in property <string> speed-text;
+    in property <string> rpm-text;
+    in property <string> vbus-text;
+    in property <string> temp-text;
+    in property <int> fault-count;
+    in property <string> failsafe-text;
+    in property <string> state-text;
+    in property <string> status-text;
+    in property <float> fraction;
+    in property <bool> inhibited;
+    in property <bool> parking;
+    in-out property <float> input;
+    in-out property <float> max-cap;
+    in-out property <float> brake-cap;
+    callback input-changed();
+    callback stop();
+    callback tools();
+    callback disconnect();
+
+    background: #0b1321;
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            min-height: 36px;
+            Rectangle {
+                width: 12px; height: 12px; border-radius: 6px;
+                y: (parent.height - self.height) / 2;
+                background: root.connected ? #239e75 : #d94b4b;
+            }
+            Text {
+                text: root.connected ? (root.device-name != "" ? root.device-name : "Connected") : "DISCONNECTED";
+                color: root.connected ? #eaf9ff : #d94b4b;
+                font-size: 15px; font-weight: 700; vertical-alignment: center; overflow: elide;
+                horizontal-stretch: 1;
+            }
+            Button { text: "Tools"; clicked => { root.tools(); } }
+            Button { text: "Disconnect"; clicked => { root.disconnect(); } }
+        }
+
+        GridLayout {
+            spacing: 6px;
+            Row {
+                RideValue {
+                    colspan: 2;
+                    label: "Speed (electrical rad/s · mech RPM)";
+                    value: root.speed-text + "  ·  " + root.rpm-text;
+                    value-size: 26px;
+                }
+                RideValue {
+                    label: "Command";
+                    value: root.parking ? "PARK" : round(root.fraction * 100) + "%";
+                    value-color: root.fraction > 0 ? #239e75 : root.fraction < 0 ? #d94b4b : #eaf9ff;
+                    value-size: 26px;
+                }
+            }
+            Row {
+                RideValue { label: "Bus"; value: root.vbus-text; }
+                RideValue { label: "FET temp"; value: root.temp-text; }
+                RideValue {
+                    label: "Faults";
+                    value: root.fault-count;
+                    value-color: root.fault-count > 0 ? #d94b4b : #eaf9ff;
+                }
+            }
+            Row {
+                RideValue { colspan: 2; label: "State"; value: root.state-text; }
+                RideValue {
+                    label: "Failsafe";
+                    value: root.failsafe-text;
+                    value-color: root.failsafe-text == "Idle" ? #eaf9ff : #d94b4b;
+                }
+            }
+        }
+
+        if root.status-text != "" : Text {
+            text: root.status-text; color: #bb7d11; font-size: 13px; wrap: word-wrap;
+        }
+
+        CapRow {
+            label: "Max drive";
+            value <=> root.max-cap;
+            changed-value => { root.input-changed(); }
+        }
+        CapRow {
+            label: "Max brake";
+            value <=> root.brake-cap;
+            changed-value => { root.input-changed(); }
+        }
+
+        ThrottleStick {
+            vertical-stretch: 1;
+            min-height: 240px;
+            enabled: root.connected;
+            inhibited: root.inhibited;
+            input <=> root.input;
+            input-changed => { root.input-changed(); }
+        }
+
+        Rectangle {
+            height: 76px;
+            border-radius: 14px;
+            background: stop-ta.pressed ? #8f2020 : #c62828;
+            Text { text: "STOP"; color: white; font-size: 30px; font-weight: 800; }
+            // Fire on touch-down, not on release.
+            stop-ta := TouchArea {
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down) { root.stop(); }
+                }
+            }
+        }
+    }
+}

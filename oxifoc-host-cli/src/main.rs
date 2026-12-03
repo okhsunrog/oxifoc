@@ -310,6 +310,12 @@ enum Command {
         /// Controller ELF; its loadable flash contents are programmed
         elf: PathBuf,
     },
+    /// Switch the bridge's Wi-Fi station on or off (kept across restarts),
+    /// or show its state. Off frees the radio for BLE
+    BridgeWifi {
+        #[arg(value_parser = ["status", "on", "off"])]
+        action: String,
+    },
     /// Arm or disarm the bridge’s wireless SWD probe over USB
     SwdProbe {
         #[command(subcommand)]
@@ -703,6 +709,7 @@ fn main() -> Result<()> {
         Command::Ota { .. }
             | Command::SwdProbe { .. }
             | Command::SwdFlash { .. }
+            | Command::BridgeWifi { .. }
             | Command::Pairing { .. }
     );
     let runtime = start_host(cfg);
@@ -710,6 +717,48 @@ fn main() -> Result<()> {
     let wait = Duration::from_secs(cli.wait_secs);
     if let Command::Ota { action } = cli.command {
         return bridge_ota::run(&runtime, action, wait, json);
+    }
+    if let Command::BridgeWifi { action } = &cli.command {
+        use oxifoc_core::types::bridge_wifi::{WifiRequest, WifiResponse};
+        let request = match action.as_str() {
+            "on" => WifiRequest::Set { enabled: true },
+            "off" => WifiRequest::Set { enabled: false },
+            _ => WifiRequest::Status,
+        };
+        let deadline = std::time::Instant::now() + wait;
+        let response = loop {
+            match oxifoc_host_lib::ops::bridge_wifi::request(&runtime.cmd_tx, request) {
+                Ok(response) => break response,
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        let (status, saved) = match response {
+            WifiResponse::Status(status) => (status, true),
+            WifiResponse::NotSaved(status) => (status, false),
+        };
+        emit(
+            json,
+            json!({
+                "enabled": status.enabled,
+                "connected": status.connected,
+                "available": status.available,
+                "saved": saved,
+            }),
+            format!(
+                "Wi-Fi {}{}{}",
+                if status.enabled { "on" } else { "off" },
+                if status.connected { ", connected" } else { "" },
+                if saved {
+                    ""
+                } else {
+                    " (not saved: applies until restart)"
+                },
+            ),
+        );
+        return Ok(());
     }
     if let Command::SwdFlash { elf } = &cli.command {
         return swd_flash::run(&runtime, elf, wait, json);
@@ -751,6 +800,7 @@ fn main() -> Result<()> {
         Command::List
         | Command::SwdProbe { .. }
         | Command::SwdFlash { .. }
+        | Command::BridgeWifi { .. }
         | Command::Ota { .. } => {
             unreachable!() // Handled above
         }

@@ -1542,3 +1542,6 @@ pub mod bridge_ota;
 
 /// Programming the controller's flash from the bridge over SWD.
 pub mod swd_flash;
+
+/// Switching the bridge's Wi-Fi on and off.
+pub mod bridge_wifi;

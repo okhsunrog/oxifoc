@@ -15,6 +15,7 @@ mod faults;
 mod logging;
 mod motor;
 mod motor_parameters;
+mod ride;
 
 use faults::apply_faults;
 use logging::UiLogLayer;
@@ -174,7 +175,11 @@ pub fn main() {
     slint_kit::install(&app);
     app.set_desktop_transports(!cfg!(target_os = "android"));
     #[cfg(target_os = "android")]
-    app.set_transport_mode(5);
+    {
+        app.set_transport_mode(5);
+        // The phone is the skateboard remote: open on the Ride screen.
+        app.set_active_tab(ride::RIDE_TAB);
+    }
     {
         use slint::ComponentHandle;
         let mut theme = app.global::<KitThemes>().get_dark();
@@ -258,6 +263,7 @@ pub fn main() {
     > = Arc::new(std::sync::Mutex::new(None));
     let connected_flag: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
     let motor_config_generation = Arc::new(AtomicU64::new(0));
+    let ride_velocity = ride::VelocitySlot::default();
 
     #[cfg(feature = "desktop")]
     refresh_serial_ports(&app, &ports_list);
@@ -276,6 +282,7 @@ pub fn main() {
         let conn = connected_flag.clone();
         let motor_pending = motor_update_pending.clone();
         let motor_rt = runtime.clone();
+        let ride_velocity = ride_velocity.clone();
 
         let mut cr: Option<PlotRenderer> = None;
         let mut vr: Option<PlotRenderer> = None;
@@ -497,6 +504,7 @@ pub fn main() {
                             app.set_seq_text(SharedString::from(format!("{}", s.seq)));
                         }
                         if let Some(s) = last_slow {
+                            ride::apply_slow_telemetry(&app, &ride_velocity, &s);
                             app.set_vbus_text(SharedString::from(format!(
                                 "{:.2} V",
                                 s.vbus_mv as f32 / 1000.0
@@ -1097,6 +1105,7 @@ pub fn main() {
     detection::bind(&app, &runtime, motor_config_generation.clone());
     let _motor_editor_timer = motor_parameters::bind(&app, &runtime, motor_config_generation);
     faults::bind(&app, &runtime);
+    let _ride_timer = ride::bind(&app, &runtime, &connected_flag, &ride_velocity);
 
     app.run().unwrap();
 

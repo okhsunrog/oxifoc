@@ -97,6 +97,16 @@ pub struct BondStore {
     slots: [Option<StoredBond>; MAX_BONDS],
 }
 
+/// Bridge settings, stored beside the bonds under a key above their ids.
+const SETTINGS_KEY: u8 = 0xf0;
+
+#[derive(Serialize, Deserialize)]
+struct BridgeSettings {
+    wifi_enabled: bool,
+}
+
+impl PostcardValue<'_> for BridgeSettings {}
+
 impl BondStore {
     /// Open the map in the NVS partition and load every bond.
     pub async fn open(flash: Flash) -> Self {
@@ -150,6 +160,27 @@ impl BondStore {
             }
         }
         info!("[bonds] {} stored", self.slots.iter().flatten().count());
+    }
+
+    /// Whether the Wi-Fi station may run; on when never set.
+    pub async fn wifi_enabled(&mut self) -> bool {
+        self.storage
+            .fetch_item::<BridgeSettings>(&mut self.buf, &SETTINGS_KEY)
+            .await
+            .ok()
+            .flatten()
+            .is_none_or(|settings| settings.wifi_enabled)
+    }
+
+    pub async fn set_wifi_enabled(&mut self, wifi_enabled: bool) -> bool {
+        self.storage
+            .store_item(
+                &mut self.buf,
+                &SETTINGS_KEY,
+                &BridgeSettings { wifi_enabled },
+            )
+            .await
+            .is_ok()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (u8, &StoredBond)> {

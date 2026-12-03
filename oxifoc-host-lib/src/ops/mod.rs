@@ -7,6 +7,7 @@
 //! is called by both. The front-ends keep only their own rendering.
 
 pub mod bridge_ota;
+pub mod bridge_wifi;
 pub mod config;
 pub mod detect;
 pub mod diag;

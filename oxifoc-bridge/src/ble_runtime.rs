@@ -156,7 +156,7 @@ pub async fn run(
         ble_runner(runner),
         link_slot(&ctx, &peripheral, &nus_server, 0, ident_a),
         link_slot(&ctx, &peripheral, &nus_server, 1, ident_b),
-        pairing_server(&ctx, nets),
+        embassy_futures::join::join(pairing_server(&ctx, nets), wifi_server(&ctx)),
         window_timer(stack),
     )
     .await;
@@ -723,6 +723,51 @@ async fn pairing_complete<C: Controller, P: PacketPool>(
             fail(ctx.stack, a, PairingFailure::Storage);
             None
         }
+    }
+}
+
+// ========== Wi-Fi switch endpoint ==========
+
+/// Apply the saved Wi-Fi setting, then serve `cmd/bridge_wifi`. The bond
+/// store's map in NVS keeps the setting.
+async fn wifi_server<C: Controller>(ctx: &Ctx<'_, '_, C>) {
+    #[cfg(feature = "wifi")]
+    crate::wifi::set_enabled(ctx.bonds.lock().await.wifi_enabled().await);
+    let server = ctx
+        .stack
+        .endpoints()
+        .bounded_server::<oxifoc_core::icd::BridgeWifiEndpoint, 2>(None);
+    let server = pin!(server);
+    let mut hdl = server.attach();
+    loop {
+        let _ = hdl
+            .serve(
+                async |request: &oxifoc_core::types::bridge_wifi::WifiRequest| {
+                    use oxifoc_core::types::bridge_wifi::{WifiRequest, WifiResponse};
+                    let saved = match *request {
+                        WifiRequest::Status => true,
+                        WifiRequest::Set { enabled } => {
+                            #[cfg(feature = "wifi")]
+                            crate::wifi::set_enabled(enabled);
+                            ctx.bonds.lock().await.set_wifi_enabled(enabled).await
+                        }
+                    };
+                    #[cfg(feature = "wifi")]
+                    let status = crate::wifi::status();
+                    #[cfg(not(feature = "wifi"))]
+                    let status = oxifoc_core::types::bridge_wifi::WifiStatus {
+                        enabled: false,
+                        connected: false,
+                        available: false,
+                    };
+                    if saved {
+                        WifiResponse::Status(status)
+                    } else {
+                        WifiResponse::NotSaved(status)
+                    }
+                },
+            )
+            .await;
     }
 }
 

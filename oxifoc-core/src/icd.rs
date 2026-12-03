@@ -42,6 +42,7 @@ use crate::raw_record::{RecordRequest, RecordResponse};
 use crate::raw_telemetry;
 use crate::raw_telemetry::{RawTelemetryAck, RawTelemetryRequest, VelocityDebugArm};
 use crate::types::bridge_ota::{OtaRequest, OtaResponse};
+use crate::types::bridge_wifi::{WifiRequest, WifiResponse};
 use crate::types::swd_flash::{SwdFlashRequest, SwdFlashResponse};
 use crate::types::swd_probe::{ProbeRequest, ProbeResponse};
 
@@ -237,6 +238,13 @@ endpoint!(
 );
 
 endpoint!(BridgeOtaEndpoint, OtaRequest, OtaResponse, "cmd/bridge_ota");
+
+endpoint!(
+    BridgeWifiEndpoint,
+    WifiRequest,
+    WifiResponse,
+    "cmd/bridge_wifi"
+);
 
 endpoint!(
     SwdFlashEndpoint,

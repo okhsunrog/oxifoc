@@ -392,6 +392,11 @@ pub enum HostCommand {
         Box<OtaRequest>,
         tokio::sync::oneshot::Sender<Result<(Address, OtaResponse)>>,
     ),
+    /// Switch the bridge's Wi-Fi station or read its state.
+    BridgeWifi(
+        oxifoc_core::types::bridge_wifi::WifiRequest,
+        tokio::sync::oneshot::Sender<Result<oxifoc_core::types::bridge_wifi::WifiResponse>>,
+    ),
     /// Send one request to the bridge's controller flasher.
     SwdFlash(
         Option<Address>,
@@ -985,6 +990,16 @@ where
                                 let _ = reply.send(ops::bridge_ota::request_on_link(&stack, target, &req).await);
                                 continue;
                             }
+                            HostCommand::BridgeWifi(req, reply) => {
+                                let stack = stack.clone();
+                                tokio::spawn(async move {
+                                    let _ = reply.send(
+                                        bridge_request::<oxifoc_core::icd::BridgeWifiEndpoint, _>(&stack, &req)
+                                            .await,
+                                    );
+                                });
+                                continue;
+                            }
                             HostCommand::SwdFlash(target, req, reply) => {
                                 let stack = stack.clone();
                                 tokio::spawn(async move {
@@ -1226,6 +1241,9 @@ fn reject_unverified_command(cmd: HostCommand) {
             let _ = reply.send(Err(error()));
         }
         HostCommand::SwdFlash(_, _, reply) => {
+            let _ = reply.send(Err(error()));
+        }
+        HostCommand::BridgeWifi(_, reply) => {
             let _ = reply.send(Err(error()));
         }
         HostCommand::SwdProbe(_, reply) => {
@@ -1547,6 +1565,10 @@ async fn handle_non_motor_command<NS>(
         }
         HostCommand::BridgeOta(target, req, reply_tx) => {
             let _ = reply_tx.send(ops::bridge_ota::request_on_link(ns, target, &req).await);
+        }
+        HostCommand::BridgeWifi(req, reply_tx) => {
+            let _ = reply_tx
+                .send(bridge_request::<oxifoc_core::icd::BridgeWifiEndpoint, _>(ns, &req).await);
         }
         HostCommand::SwdFlash(target, req, reply_tx) => {
             let _ = reply_tx.send(ops::swd_flash::request_on_link(ns, target, &req).await);

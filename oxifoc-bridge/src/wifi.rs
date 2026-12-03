@@ -1,8 +1,12 @@
-use core::sync::atomic::{AtomicI8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI8, Ordering};
 
 use embassy_executor::Spawner;
-use embassy_futures::{join::join, select::select};
+use embassy_futures::{
+    join::join,
+    select::{Either, Either3, select, select3},
+};
 use embassy_net::{Runner, Stack, StackResources};
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
 use embassy_time::Timer;
 use esp_hal::{peripherals::WIFI, rng::Rng};
 use esp_radio::wifi::{
@@ -14,6 +18,29 @@ use static_cell::StaticCell;
 /// No reading: a received signal is below 0 dBm.
 const NO_SIGNAL: i8 = 0;
 static SIGNAL_DBM: AtomicI8 = AtomicI8::new(NO_SIGNAL);
+
+/// Whether the station may run (`cmd/bridge_wifi`); the BLE runtime loads
+/// the saved setting at boot.
+static ENABLED: AtomicBool = AtomicBool::new(true);
+static ASSOCIATED: AtomicBool = AtomicBool::new(false);
+static AVAILABLE: AtomicBool = AtomicBool::new(false);
+static CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// Let the station run, or leave the network and stop connecting.
+pub fn set_enabled(enabled: bool) {
+    if ENABLED.swap(enabled, Ordering::Relaxed) != enabled {
+        log::info!("Wi-Fi {}", if enabled { "enabled" } else { "disabled" });
+        CHANGED.signal(());
+    }
+}
+
+pub fn status() -> oxifoc_core::types::bridge_wifi::WifiStatus {
+    oxifoc_core::types::bridge_wifi::WifiStatus {
+        enabled: ENABLED.load(Ordering::Relaxed),
+        connected: ASSOCIATED.load(Ordering::Relaxed),
+        available: AVAILABLE.load(Ordering::Relaxed),
+    }
+}
 
 /// The access point's signal at the last reading, while associated.
 pub fn signal_dbm() -> Option<i8> {
@@ -32,6 +59,7 @@ pub fn start(spawner: Spawner, wifi: WIFI<'static>) -> Option<Stack<'static>> {
                 RESOURCES.init(StackResources::new()),
                 seed,
             );
+            AVAILABLE.store(true, Ordering::Relaxed);
             let task = run(controller, runner).expect("Wi-Fi task is spawned once");
             task.metadata().set_priority(1);
             spawner.spawn(task);
@@ -84,22 +112,50 @@ fn configure(wifi: WIFI<'static>) -> Result<Option<WifiController<'static>>, Wif
 async fn run(mut controller: WifiController<'static>, mut runner: Runner<'static, Interface>) {
     join(runner.run(), async {
         loop {
-            match controller.connect_async().await {
-                Ok(_) => {
+            if !ENABLED.load(Ordering::Relaxed) {
+                CHANGED.wait().await;
+                continue;
+            }
+            match select(controller.connect_async(), CHANGED.wait()).await {
+                Either::First(Ok(_)) => {
                     log::info!("Wi-Fi associated");
-                    let signal = async {
-                        loop {
-                            let dbm = controller.rssi().map_or(NO_SIGNAL, |dbm| dbm as i8);
-                            SIGNAL_DBM.store(dbm, Ordering::Relaxed);
-                            Timer::after_secs(1).await;
+                    ASSOCIATED.store(true, Ordering::Relaxed);
+                    loop {
+                        let signal = async {
+                            loop {
+                                let dbm = controller.rssi().map_or(NO_SIGNAL, |dbm| dbm as i8);
+                                SIGNAL_DBM.store(dbm, Ordering::Relaxed);
+                                Timer::after_secs(1).await;
+                            }
+                        };
+                        match select3(
+                            controller.wait_for_disconnect_async(),
+                            signal,
+                            CHANGED.wait(),
+                        )
+                        .await
+                        {
+                            Either3::Third(()) if ENABLED.load(Ordering::Relaxed) => continue,
+                            Either3::Third(()) => {
+                                let _ = controller.disconnect_async().await;
+                            }
+                            _ => {}
                         }
-                    };
-                    let _ = select(controller.wait_for_disconnect_async(), signal).await;
+                        break;
+                    }
+                    ASSOCIATED.store(false, Ordering::Relaxed);
                     SIGNAL_DBM.store(NO_SIGNAL, Ordering::Relaxed);
                 }
-                Err(err) => log::warn!("Wi-Fi association failed: {err:?}"),
+                Either::First(Err(err)) => log::warn!("Wi-Fi association failed: {err:?}"),
+                // Switched while connecting: stop that attempt.
+                Either::Second(()) => {
+                    let _ = controller.disconnect_async().await;
+                    continue;
+                }
             }
-            Timer::after_secs(3).await;
+            if ENABLED.load(Ordering::Relaxed) {
+                let _ = select(Timer::after_secs(3), CHANGED.wait()).await;
+            }
         }
     })
     .await;
