@@ -28,15 +28,22 @@ pub(super) type ConnectStart = Rc<Cell<Option<Instant>>>;
 
 /// Wire the connection watcher. Keep the returned timer alive for the app
 /// lifetime.
-pub(super) fn bind(app: &App, connected: &Arc<AtomicBool>, start: &ConnectStart) -> slint::Timer {
+pub(super) fn bind(
+    app: &App,
+    connected: &Arc<AtomicBool>,
+    start: &ConnectStart,
+    wide_window: &Arc<AtomicBool>,
+) -> slint::Timer {
     app.set_connect_timeout(CONNECT_TIMEOUT.as_secs() as i32);
     let weak = app.as_weak();
     let connected = connected.clone();
     let start = start.clone();
+    let wide_window = wide_window.clone();
     let mut last_fault_query: Option<Instant> = None;
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, TICK, move || {
         let Some(app) = weak.upgrade() else { return };
+        wide_window.store(!app.get_compact(), Ordering::Relaxed);
         let is_connected = connected.load(Ordering::Relaxed);
         if app.get_page() == "connecting" {
             let Some(t0) = start.get() else { return };

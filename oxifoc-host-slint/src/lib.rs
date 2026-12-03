@@ -264,6 +264,9 @@ pub fn main() {
     let motor_config_generation = Arc::new(AtomicU64::new(0));
     let ride_velocity = ride::VelocitySlot::default();
     let connect_start = connecting::ConnectStart::default();
+    // Whether the window shows the workspace tabs (not compact). Only they
+    // draw the fast telemetry stream.
+    let wide_window: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
 
     #[cfg(feature = "desktop")]
     refresh_serial_ports(&app, &ports_list);
@@ -805,6 +808,7 @@ pub fn main() {
         let config_generation = motor_config_generation.clone();
         let fhz = fast_hz.clone();
         let connect_start = connect_start.clone();
+        let wide_window = wide_window.clone();
 
         app.on_connect_device(move || {
             let app = weak.unwrap();
@@ -950,17 +954,31 @@ pub fn main() {
             let fhz_src = runtime_fast_hz;
             let fhz_dst = fhz.clone();
             let stop2 = stop.clone();
+            let wide = wide_window.clone();
             thread::spawn(move || {
                 // Arm a fast telemetry session at the selected rate once the
                 // first handshake completes. A session belongs to one
                 // connection; after a reconnect, Start arms a new one.
+                //
+                // Only a wide window asks for it: the compact pages (Ride,
+                // Faults) show slow telemetry alone, and over BLE the stream
+                // competes with the throttle for the link. In a bench run
+                // from a phone the bridge dropped 176 frames it could not
+                // send in seven minutes.
                 let mut armed = hz == 0;
                 while !stop2.load(Ordering::Relaxed) {
                     let connected = conn_src.load(Ordering::Relaxed);
-                    if connected && !armed {
+                    let wide = wide.load(Ordering::Relaxed);
+                    if connected && !armed && wide {
                         armed = true;
                         let _ = cmd_tx.send(HostCommand::SetTelemetryConfig(
                             oxifoc_core::icd::TelemetryConfig { fast_hz: hz },
+                            None,
+                        ));
+                    } else if connected && armed && hz != 0 && !wide {
+                        armed = false;
+                        let _ = cmd_tx.send(HostCommand::SetTelemetryConfig(
+                            oxifoc_core::icd::TelemetryConfig { fast_hz: 0 },
                             None,
                         ));
                     }
@@ -1127,7 +1145,7 @@ pub fn main() {
     let _motor_editor_timer = motor_parameters::bind(&app, &runtime, motor_config_generation);
     faults::bind(&app, &runtime);
     let _ride_timer = ride::bind(&app, &runtime, &connected_flag, &ride_velocity);
-    let _connect_timer = connecting::bind(&app, &connected_flag, &connect_start);
+    let _connect_timer = connecting::bind(&app, &connected_flag, &connect_start, &wide_window);
 
     app.run().unwrap();
 
