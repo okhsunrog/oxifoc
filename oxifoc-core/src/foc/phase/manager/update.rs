@@ -314,12 +314,17 @@ impl<H: AngleSensor, E: AngleSensor, S: SinCos> PhaseProvider for PhaseManager<H
         // profiling); everything downstream is already `requires_*`-gated
         // and treats `None` as "no sensor".
         let (hall_stale, hall_sample) = if self.source_usage.hall {
+            // The witness measures travel with the raw flux angle, not the
+            // PLL: after an abrupt stop (a free wheel braked from 2000 erad/s
+            // stands within tens of ms) the PLL keeps extrapolating at its
+            // old speed for well over a sector, and the missing Hall edges
+            // were declared a dead sensor. The raw angle stops with the rotor.
             let observer = self
                 .observer
                 .is_ready()
                 .then(|| {
                     self.observer
-                        .phase()
+                        .phase_raw()
                         .zip(self.observer.velocity())
                         .map(|(angle, velocity)| PhaseOutput { angle, velocity })
                 })
