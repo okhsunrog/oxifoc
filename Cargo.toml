@@ -83,9 +83,9 @@ crossbeam-channel = "0.5.17"
 clap = { version = "4.6", features = ["derive"] }
 toml = "1.2"
 # Keep the runtime and compiler on the same release for WGPU 30 integration.
-slint = { version = "=1.19.0", default-features = false, features = ["std", "unstable-wgpu-30", "compat-1-2"] }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "unstable-wgpu-30", "compat-1-2"] }
 wgpu = { version = "30", default-features = false, features = ["wgsl", "vulkan"] }
-slint-build = "=1.19.0"
+slint-build = "=1.19.1"
 bytemuck = { version = "1", features = ["derive"] }
 bbqueue = "0.7"
 
