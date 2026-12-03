@@ -19,9 +19,10 @@ use static_cell::StaticCell;
 const NO_SIGNAL: i8 = 0;
 static SIGNAL_DBM: AtomicI8 = AtomicI8::new(NO_SIGNAL);
 
-/// Whether the station may run (`cmd/bridge_wifi`); the BLE runtime loads
-/// the saved setting at boot.
-static ENABLED: AtomicBool = AtomicBool::new(true);
+/// Whether the station may run (`cmd/bridge_wifi`). Off at boot: the BLE
+/// runtime loads the saved setting, off unless switched on. Without BLE
+/// nothing could switch it on, so it runs.
+static ENABLED: AtomicBool = AtomicBool::new(!cfg!(feature = "ble"));
 static ASSOCIATED: AtomicBool = AtomicBool::new(false);
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
 static CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();

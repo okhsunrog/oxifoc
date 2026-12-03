@@ -162,14 +162,15 @@ impl BondStore {
         info!("[bonds] {} stored", self.slots.iter().flatten().count());
     }
 
-    /// Whether the Wi-Fi station may run; on when never set.
+    /// Whether the Wi-Fi station may run; off until switched on: away from
+    /// the home network a station only scans, and shares the radio with BLE.
     pub async fn wifi_enabled(&mut self) -> bool {
         self.storage
             .fetch_item::<BridgeSettings>(&mut self.buf, &SETTINGS_KEY)
             .await
             .ok()
             .flatten()
-            .is_none_or(|settings| settings.wifi_enabled)
+            .is_some_and(|settings| settings.wifi_enabled)
     }
 
     pub async fn set_wifi_enabled(&mut self, wifi_enabled: bool) -> bool {
