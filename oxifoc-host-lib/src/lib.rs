@@ -1032,6 +1032,31 @@ where
                             reject_unverified_command(cmd);
                             continue;
                         }
+                        // Motor commands stay in this loop: they share the
+                        // drive session's sequence with the affirmations and
+                        // only queue a send. Everything else waits for a
+                        // reply, sometimes with retries, and runs beside the
+                        // loop: a fault or config read awaited here held the
+                        // affirm tick back (260 ms seen over BLE), close to
+                        // the device's deadman.
+                        let is_motor = matches!(
+                            cmd,
+                            HostCommand::Motor(_)
+                                | HostCommand::MotorAck(..)
+                                | HostCommand::EmergencyStop(_)
+                                | HostCommand::SetPhaseSource(..)
+                        );
+                        if !is_motor {
+                            let stack = stack.clone();
+                            let fast_hz_flag = fast_hz_flag.clone();
+                            let raw_telemetry = raw_telemetry.clone();
+                            let addr = unpack_addr(device_addr.load(Ordering::Relaxed));
+                            tokio::spawn(async move {
+                                handle_non_motor_command(&stack, cmd, &fast_hz_flag, addr, &raw_telemetry)
+                                    .await;
+                            });
+                            continue;
+                        }
                         handle_command(
                             &stack,
                             cmd,
