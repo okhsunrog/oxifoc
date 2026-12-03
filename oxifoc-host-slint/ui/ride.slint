@@ -174,7 +174,8 @@ export component RidePage inherits Rectangle {
                 horizontal-stretch: 1;
             }
             Button { text: "Tools"; clicked => { root.tools(); } }
-            Button { text: "Disconnect"; clicked => { root.disconnect(); } }
+            // Without a link the button leads to the connection page.
+            Button { text: root.connected ? "Disconnect" : "Connect"; clicked => { root.disconnect(); } }
         }
 
         GridLayout {

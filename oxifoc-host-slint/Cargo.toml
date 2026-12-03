@@ -76,5 +76,5 @@ max_sdk_version = 30
 workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
-blec = { git = "https://github.com/okhsunrog/tauri-plugin-blec", rev = "6c5f1b5b5e55ff79312e9564efb9a560cdc788ba", version = "0.20.0", features = ["embedded-dex"] }
+blec = { git = "https://github.com/okhsunrog/tauri-plugin-blec", rev = "08c97f23ccba59987aec171ffee57f5ff686c18a", version = "0.20.0", features = ["embedded-dex"] }
 jni = "0.22"

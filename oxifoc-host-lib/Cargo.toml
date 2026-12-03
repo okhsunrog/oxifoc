@@ -38,7 +38,7 @@ toml = { workspace = true }
 tokio-stream = "0.1.19"
 bytes = "1.12.1"
 serde_json = "1.0.154"
-blec = { version = "0.20.0", git = "https://github.com/okhsunrog/tauri-plugin-blec", rev = "6c5f1b5b5e55ff79312e9564efb9a560cdc788ba" }
+blec = { version = "0.20.0", git = "https://github.com/okhsunrog/tauri-plugin-blec", rev = "08c97f23ccba59987aec171ffee57f5ff686c18a" }
 uuid = "1.29.2"
 
 [lints]

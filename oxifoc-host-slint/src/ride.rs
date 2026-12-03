@@ -41,8 +41,11 @@ const DEADBAND: f32 = 0.05;
 /// Command quantum, so sub-pixel jitter is not a "change".
 const QUANTUM: f32 = 0.005;
 /// Forward electrical speed (rad/s) at or below which brake input engages the
-/// parking brake instead of a negative throttle.
-const PARK_BRAKE_BELOW: f32 = 60.0;
+/// parking brake instead of a negative throttle. Speed arrives at 10 Hz: a
+/// free wheel braked from 2650 erad/s turned to -308 before the screen saw
+/// 60. The firmware takes Brake at speed as a controlled regen ramp, so an
+/// early switch is safe.
+const PARK_BRAKE_BELOW: f32 = 400.0;
 /// Speed telemetry older than this is treated as unknown (→ parking brake).
 const VELOCITY_STALE: Duration = Duration::from_millis(500);
 
@@ -301,7 +304,7 @@ pub(super) fn bind(
 
 #[cfg(test)]
 mod tests {
-    use super::{RideCommand, select_command, stick_to_fraction};
+    use super::{PARK_BRAKE_BELOW, RideCommand, select_command, stick_to_fraction};
 
     #[test]
     fn brake_near_standstill_parks_instead_of_reversing() {
@@ -310,7 +313,7 @@ mod tests {
             None,
             Some(0.0),
             Some(59.0),
-            Some(60.0),
+            Some(PARK_BRAKE_BELOW),
             Some(-200.0),
             Some(f32::NAN),
         ] {
@@ -318,7 +321,7 @@ mod tests {
         }
         // Moving forward: regenerative brake through negative throttle.
         assert_eq!(
-            select_command(-0.2, Some(61.0)),
+            select_command(-0.2, Some(PARK_BRAKE_BELOW + 1.0)),
             RideCommand::Throttle(-0.2)
         );
         // Drive and neutral are throttle at any speed.

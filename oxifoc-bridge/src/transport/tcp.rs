@@ -28,7 +28,7 @@ const PORT: u16 = 2025;
 /// acknowledgement and resends everything after a lost segment, so a large
 /// window makes every loss expensive: with 56 KiB here the buffer filled and
 /// native-rate captures lost frames. The backlog waits in [`OUT`] instead.
-const TX_BYTES: usize = 16 * 1024;
+pub const TX_BYTES: usize = 16 * 1024;
 const RX_BYTES: usize = 4096;
 /// Largest COBS-encoded frame from the host, as on USB.
 const FRAME_BYTES: usize = 4096;
@@ -37,7 +37,6 @@ const KEEP_ALIVE: Duration = Duration::from_secs(1);
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 static OUT: WifiQueue = WifiQueue::new();
-static TX_BUFFER: StaticCell<[u8; TX_BYTES]> = StaticCell::new();
 // The receive side lives in RTC RAM, to leave stack room for BLE pairing.
 #[esp_hal::ram(unstable(rtc_fast))]
 static RX_BUFFER: StaticCell<[u8; RX_BYTES]> = StaticCell::new();
@@ -61,12 +60,24 @@ pub async fn room(bytes: usize) {
     }
 }
 
-pub fn start(spawner: Spawner, router: &'static Stack, stack: NetStack<'static>) {
+/// `tx_memory` is the socket's transmit buffer, [`TX_BYTES`] from the PSRAM:
+/// in internal RAM it came out of the main stack, which BLE pairing (P-256
+/// on the stack) overflowed.
+pub fn start(
+    spawner: Spawner,
+    router: &'static Stack,
+    stack: NetStack<'static>,
+    tx_memory: &'static mut [u8],
+) {
     // Without credentials the task and its buffers stay out of the image.
     if !WIFI_CONFIGURED {
         return;
     }
-    let task = run(router, stack).expect("Ergot TCP task is spawned once");
+    if tx_memory.len() < TX_BYTES {
+        log::warn!("Ergot TCP needs {TX_BYTES} bytes of PSRAM; it is off");
+        return;
+    }
+    let task = run(router, stack, tx_memory).expect("Ergot TCP task is spawned once");
     // Below the SPI slot task's priority the queue overflowed while the
     // socket was nearly empty.
     task.metadata().set_priority(LINK);
@@ -74,7 +85,7 @@ pub fn start(spawner: Spawner, router: &'static Stack, stack: NetStack<'static>)
 }
 
 #[embassy_executor::task]
-async fn run(router: &'static Stack, stack: NetStack<'static>) {
+async fn run(router: &'static Stack, stack: NetStack<'static>, tx_buffer: &'static mut [u8]) {
     let sink = BridgeSink::Wifi(Counted::new(
         cobs_stream::Sink::new(OUT.stream_producer(), MTU),
         &DROPPED,
@@ -90,12 +101,11 @@ async fn run(router: &'static Stack, stack: NetStack<'static>) {
     };
     NET.store(net, Ordering::Relaxed);
     let rx_buffer = RX_BUFFER.init_with(|| [0; RX_BYTES]);
-    let tx_buffer = TX_BUFFER.init_with(|| [0; TX_BYTES]);
     let frame = FRAME.init_with(|| [0; FRAME_BYTES]);
     let mut scratch = [0; 512];
     loop {
         stack.wait_config_up().await;
-        let mut socket = TcpSocket::new(stack, rx_buffer, tx_buffer);
+        let mut socket = TcpSocket::new(stack, rx_buffer, &mut tx_buffer[..TX_BYTES]);
         // Command replies are single small segments.
         socket.set_nagle_enabled(false);
         socket.set_keep_alive(Some(KEEP_ALIVE));

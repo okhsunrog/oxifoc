@@ -353,6 +353,14 @@ export component App inherits Window {
     callback ride-input-changed();
     callback ride-stop();
 
+    // Pages stay inside the safe area: on Android the app is drawn edge to
+    // edge, under the status bar and the navigation bar.
+    safe-area := Rectangle {
+    x: root.safe-area-insets.left;
+    y: root.safe-area-insets.top;
+    width: root.width - root.safe-area-insets.left - root.safe-area-insets.right;
+    height: root.height - root.safe-area-insets.top - root.safe-area-insets.bottom;
+
     // ═══════════════════════════════════════════
     //  Connection Page
     // ═══════════════════════════════════════════
@@ -1429,4 +1437,5 @@ export component App inherits Window {
         tools => { root.active-tab = 0; }
         disconnect => { root.disconnect-device(); }
     }
+    } // end safe-area
 }

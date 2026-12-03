@@ -24,7 +24,7 @@ use crate::motor::drive::DriveConfig;
 use crate::storage::{RuntimeConfig, VoltageLimitsConfig};
 use crate::units::{
     ConstZero, ElectricCurrent, ElectricPotential, ElectricalAngularVelocity, Fraction, Frequency,
-    Linear, MagneticFlux, Power, Scalar, Sign, Time, per_second, seconds,
+    Linear, MagneticFlux, Power, Scalar, Sign, Time, erad_per_s, per_second, seconds,
 };
 #[cfg(any(feature = "storage", feature = "runtime"))]
 use crate::units::{quantity, volts};
@@ -197,6 +197,9 @@ impl PreparedBoardConfig {
     }
 }
 
+/// Forward speed at or below which a throttle brake request holds no current.
+const THROTTLE_BRAKE_FLOOR: ElectricalAngularVelocity = erad_per_s(20.0);
+
 /// Slow-sensor fault detection and derating, independent of PWM and modes.
 pub(super) struct ProtectionMonitor {
     pub(super) service_slots: super::velocity_schedule::ServiceSlots,
@@ -288,6 +291,17 @@ impl ProtectionMonitor {
         self.config
             .speed
             .speed_ceiling(self.drive.rider_sign(physical_direction))
+    }
+
+    /// A brake request, in the rider's coordinates, while the rotor no longer
+    /// turns forward faster than [`THROTTLE_BRAKE_FLOOR`].
+    fn brake_without_forward_motion(
+        &self,
+        fraction: f32,
+        omega: ElectricalAngularVelocity,
+    ) -> bool {
+        self.drive.rider_sign(fraction) < 0.0
+            && self.drive.rider_sign(omega) <= THROTTLE_BRAKE_FLOOR
     }
 
     fn drive_cut(&self, omega: ElectricalAngularVelocity) -> f32 {
@@ -518,6 +532,16 @@ where
 
     pub(super) fn throttle_current(&self, fraction: f32) -> ElectricCurrent {
         let omega = self.torque_speed();
+        // Throttle down is a brake: it opposes forward motion and never drives
+        // the board backward. A free wheel braked from speed crossed zero and
+        // reached -1500 erad/s before a phone at 10 Hz telemetry could switch
+        // to the parking brake.
+        if self
+            .protection
+            .brake_without_forward_motion(fraction, omega)
+        {
+            return ElectricCurrent::ZERO;
+        }
         let limit = if (fraction * omega).is_non_negative() {
             self.current_limits.max_current
         } else {

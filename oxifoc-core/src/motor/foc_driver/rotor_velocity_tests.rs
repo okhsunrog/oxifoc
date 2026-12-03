@@ -228,3 +228,35 @@ fn velocity_authority_and_final_current_grant_share_physical_speed() {
         "credible zero must not select fallback"
     );
 }
+
+#[test]
+fn throttle_brake_never_drives_backward() {
+    // Moving forward, throttle down brakes against the motion.
+    let driver = split_driver(100.0, Some(100.0));
+    assert!(driver.throttle_current(-0.5).is_negative());
+    // At rest or rolling backward it holds no current instead of driving the
+    // board backward; throttle up still drives.
+    for velocity in [0.0, 10.0, -100.0] {
+        let driver = split_driver(velocity, Some(velocity));
+        assert_eq!(driver.throttle_current(-0.5), amps(0.0), "{velocity}");
+        assert!(driver.throttle_current(0.5).is_positive(), "{velocity}");
+    }
+    // With the rider's direction inverted, forward is negative rotation.
+    let mut driver = split_driver(-100.0, Some(-100.0));
+    driver
+        .set_drive_config(DriveConfig {
+            invert_direction: true,
+        })
+        .unwrap();
+    assert!(
+        driver.throttle_current(0.5).is_positive(),
+        "brake in motor coordinates"
+    );
+    let mut driver = split_driver(100.0, Some(100.0));
+    driver
+        .set_drive_config(DriveConfig {
+            invert_direction: true,
+        })
+        .unwrap();
+    assert_eq!(driver.throttle_current(0.5), amps(0.0));
+}

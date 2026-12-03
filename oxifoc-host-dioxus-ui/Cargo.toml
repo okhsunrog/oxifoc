@@ -17,4 +17,4 @@ oxifoc-ui = { version = "0.1.0", path = "../oxifoc-ui" }
 tokio = { version = "1.54.1", features = ["time", "rt", "sync"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-dioxus-blec = { git = "https://github.com/okhsunrog/tauri-plugin-blec", rev = "6c5f1b5b5e55ff79312e9564efb9a560cdc788ba", version = "0.20.0", features = ["android-webview"] }
+dioxus-blec = { git = "https://github.com/okhsunrog/tauri-plugin-blec", rev = "08c97f23ccba59987aec171ffee57f5ff686c18a", version = "0.20.0", features = ["android-webview"] }

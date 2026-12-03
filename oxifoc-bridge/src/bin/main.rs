@@ -71,6 +71,14 @@ async fn main(spawner: Spawner) -> ! {
     };
     // The wireless SWD probe's buffers come from the PSRAM too: internal RAM
     // is the main stack's, which they overflowed.
+    #[cfg(feature = "wifi")]
+    let (tcp_memory, recording_memory) = {
+        let split = recording_memory
+            .len()
+            .saturating_sub(transport::tcp::TX_BYTES);
+        let (recording, tcp) = recording_memory.split_at_mut(split);
+        (tcp, recording)
+    };
     #[cfg(feature = "swd-probe")]
     let (probe_memory, recording_memory) = {
         let split = recording_memory
@@ -232,7 +240,7 @@ async fn main(spawner: Spawner) -> ! {
     let network = oxifoc_bridge::wifi::start(spawner, p.WIFI);
     #[cfg(feature = "wifi")]
     if let Some(network) = network {
-        transport::tcp::start(spawner, stack, network);
+        transport::tcp::start(spawner, stack, network, tcp_memory);
     }
     #[cfg(feature = "swd-probe")]
     oxifoc_bridge::probe::start(spawner, stack, swclk, swdio, network, probe_memory);
