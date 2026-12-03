@@ -13,7 +13,7 @@ entry and after reconnecting. **Apply to RAM** and **Save to flash** are separat
 actions. The Slint and Dioxus Native editors share validation, draft state and
 revision-aware controller operations in `oxifoc-host-lib`.
 
-The frontend uses Slint 1.19.0 and language edition 1.19.
+The frontend uses Slint 1.19.1 and language edition 1.19.
 Slint Kit's runtime and build helper are pinned to the
 same 0.9.0 release; the helper uses experimental Slint module compilation.
 `slint_kit::install` registers the required per-window services.
@@ -59,9 +59,16 @@ invalid resistance text was rejected by the existing write handler. Scientific
 notation `5e-1` was applied to the virtual controller as the existing 0.5-ohm
 resistance; the controller acknowledged revision 1. No motor command was sent.
 
-IME/safe areas, responsive mobile layout and assistive technology have not been
-qualified for this integration. The monitor still has desktop minimum widths
-and clips on a portrait phone; it needs a mobile layout. This trial does not
+The interface is one adaptive layout chosen by the window size, not by the
+platform. A window narrower than 840 px or shorter than 480 px is compact and
+offers Connection → Connecting → Ride ↔ Faults; these pages reflow with the
+width. The workspace tabs (monitor, config, detection, faults, log) still have
+desktop minimum widths, so they are offered in wider windows only. Resize the
+desktop window to see the compact layout.
+
+IME/safe areas and assistive technology have not been qualified for this
+integration, and the adaptive layout has been rendered at phone and desktop
+sizes but not yet qualified on a phone. This trial does not
 claim a performance or binary-size improvement. Slint Kit is GPL-3.0-or-later;
 Lucide Slint is MIT/Apache-2.0 with ISC icon data; see the dependencies' notices.
 

@@ -1,4 +1,6 @@
-import { Button, Slider } from "std-widgets.slint";
+import { Slider } from "std-widgets.slint";
+import { TouchButton } from "touch.slint";
+import { FaultColors } from "faults-page.slint";
 
 // Big spring-loaded thumb throttle. The touch-down point is neutral: dragging
 // up drives, dragging down brakes, lifting the finger returns to 0 at once.
@@ -13,7 +15,7 @@ component ThrottleStick inherits Rectangle {
     // Finger travel for full deflection.
     property <length> full-scale: max(self.height * 0.4, 80px);
     property <length> start-y: 0;
-    property <length> knob-size: min(self.width * 0.7, 120px);
+    property <length> knob-size: min(self.width * 0.7, self.height * 0.4, 120px);
     property <length> travel: self.height / 2 - self.knob-size / 2 - 8px;
     property <length> knob-center: self.height / 2 - root.input * root.travel;
 
@@ -54,7 +56,7 @@ component ThrottleStick inherits Rectangle {
     // Deflection bar from center to the knob.
     Rectangle {
         x: (parent.width - self.width) / 2;
-        width: parent.width * 0.22;
+        width: min(parent.width * 0.22, 90px);
         y: min(root.knob-center, parent.height / 2);
         height: abs(root.knob-center - parent.height / 2);
         background: root.input >= 0 ? #239e75 : #d94b4b;
@@ -98,39 +100,65 @@ component ThrottleStick inherits Rectangle {
     }
 }
 
+// One telemetry tile. Tiles are FlexboxLayout cells with a fixed preferred
+// width (the flex basis), so where the lines break depends on the window
+// width only, never on the current values: three tiles per line on a phone,
+// all of them on one line in a wide window.
 component RideValue inherits Rectangle {
     in property <string> label;
     in property <string> value;
     in property <color> value-color: #eaf9ff;
     in property <length> value-size: 20px;
+    // Tappable tiles get a border and a pressed state.
+    in property <bool> tappable: false;
+    in property <color> accent: #30485e;
+    callback tapped();
+    preferred-width: 104px;
+    min-width: 88px;
+    min-height: 44px;
+    horizontal-stretch: 1;
     border-radius: 8px;
-    background: #141e2e;
-    min-height: 52px;
+    background: tap-ta.pressed ? #25344a : #141e2e;
+    border-width: root.tappable ? 2px : 0px;
+    border-color: root.accent;
     VerticalLayout {
         padding: 6px;
         spacing: 1px;
         Text { text: root.label; font-size: 11px; color: #9dc3da; overflow: elide; }
         Text { text: root.value; font-size: root.value-size; font-weight: 700; color: root.value-color; overflow: elide; }
     }
+    tap-ta := TouchArea {
+        enabled: root.tappable;
+        clicked => { root.tapped(); }
+    }
 }
 
+// A cap slider; also a FlexboxLayout cell (side by side when there is room).
 component CapRow inherits HorizontalLayout {
     in property <string> label;
     in-out property <float> value;
     callback changed-value();
+    preferred-width: 300px;
+    min-width: 220px;
+    min-height: 40px;
+    horizontal-stretch: 1;
     spacing: 8px;
-    Text { text: root.label; width: 78px; vertical-alignment: center; color: #9dc3da; }
+    Text { text: root.label; min-width: 78px; vertical-alignment: center; color: #9dc3da; }
     Slider {
+        horizontal-stretch: 1;
         minimum: 0.1; maximum: 1.0; step: 0.05;
         value <=> root.value;
         changed(v) => { root.changed-value(); }
     }
     Text {
-        text: round(root.value * 100) + "%"; width: 48px;
-        horizontal-alignment: right; vertical-alignment: center; font-weight: 700;
+        text: round(root.value * 100) + "%"; min-width: 48px;
+        horizontal-alignment: right; vertical-alignment: center; font-weight: 700; color: #eaf9ff;
     }
 }
 
+// The Ride screen. One layout for every window size: the header, the
+// telemetry tiles and the cap sliders are FlexboxLayouts that wrap as the
+// window narrows, and the throttle takes the height that is left.
 export component RidePage inherits Rectangle {
     in property <bool> connected;
     in property <string> device-name;
@@ -139,6 +167,11 @@ export component RidePage inherits Rectangle {
     in property <string> vbus-text;
     in property <string> temp-text;
     in property <int> fault-count;
+    // Worst active severity from the last fault snapshot: -1 unknown,
+    // 0 warning, 1 graceful stop, 2 kill.
+    in property <int> fault-worst: -1;
+    // Offer the workspace tabs ("Tools"); off while the window is compact.
+    in property <bool> tools-available: true;
     in property <string> failsafe-text;
     in property <string> state-text;
     in property <string> status-text;
@@ -151,65 +184,102 @@ export component RidePage inherits Rectangle {
     callback input-changed();
     callback stop();
     callback tools();
+    callback faults();
     callback disconnect();
+
+    // Short windows: smaller numbers and STOP, so the throttle keeps a
+    // usable height.
+    property <bool> short: root.height < 680px;
+    property <length> big-value: root.short ? 20px : 26px;
+    property <length> small-value: root.short ? 17px : 20px;
 
     background: #0b1321;
 
+    // Positioned explicitly so `short` (from the page height) does not feed
+    // back into the page size. A very wide window keeps a readable column.
     VerticalLayout {
-        padding: 10px;
-        spacing: 8px;
+        x: (root.width - self.width) / 2;
+        y: 0;
+        width: min(root.width, 960px);
+        height: root.height;
+        padding: root.short ? 8px : 10px;
+        spacing: root.short ? 6px : 8px;
 
-        HorizontalLayout {
+        FlexboxLayout {
+            alignment: stretch;
+            cross-axis-alignment: center;
             spacing: 8px;
-            min-height: 36px;
-            Rectangle {
-                width: 12px; height: 12px; border-radius: 6px;
-                y: (parent.height - self.height) / 2;
-                background: root.connected ? #239e75 : #d94b4b;
-            }
-            Text {
-                text: root.connected ? (root.device-name != "" ? root.device-name : "Connected") : "DISCONNECTED";
-                color: root.connected ? #eaf9ff : #d94b4b;
-                font-size: 15px; font-weight: 700; vertical-alignment: center; overflow: elide;
+            HorizontalLayout {
                 horizontal-stretch: 1;
+                preferred-width: 180px;
+                min-width: 120px;
+                min-height: 48px;
+                spacing: 8px;
+                Rectangle {
+                    width: 12px; height: 12px; border-radius: 6px;
+                    y: (parent.height - self.height) / 2;
+                    background: root.connected ? #239e75 : #d94b4b;
+                }
+                Text {
+                    text: root.connected ? (root.device-name != "" ? root.device-name : "Connected")
+                        : "NO LINK · waiting for controller…";
+                    color: root.connected ? #eaf9ff : #d94b4b;
+                    font-size: 15px; font-weight: 700; vertical-alignment: center; overflow: elide;
+                    horizontal-stretch: 1;
+                }
             }
-            Button { text: "Tools"; clicked => { root.tools(); } }
-            // Without a link the button leads to the connection page.
-            Button { text: root.connected ? "Disconnect" : "Connect"; clicked => { root.disconnect(); } }
+            HorizontalLayout {
+                horizontal-stretch: 0;
+                spacing: 8px;
+                if root.tools-available : TouchButton { text: "Tools"; clicked => { root.tools(); } }
+                TouchButton { text: "Disconnect"; clicked => { root.disconnect(); } }
+            }
         }
 
-        GridLayout {
+        FlexboxLayout {
+            alignment: stretch;
             spacing: 6px;
-            Row {
-                RideValue {
-                    colspan: 2;
-                    label: "Speed (electrical rad/s · mech RPM)";
-                    value: root.speed-text + "  ·  " + root.rpm-text;
-                    value-size: 26px;
-                }
-                RideValue {
-                    label: "Command";
-                    value: root.parking ? "PARK" : round(root.fraction * 100) + "%";
-                    value-color: root.fraction > 0 ? #239e75 : root.fraction < 0 ? #d94b4b : #eaf9ff;
-                    value-size: 26px;
-                }
+            RideValue {
+                label: "Speed (erad/s)";
+                value: root.speed-text;
+                value-size: root.big-value;
             }
-            Row {
-                RideValue { label: "Bus"; value: root.vbus-text; }
-                RideValue { label: "FET temp"; value: root.temp-text; }
-                RideValue {
-                    label: "Faults";
-                    value: root.fault-count;
-                    value-color: root.fault-count > 0 ? #d94b4b : #eaf9ff;
-                }
+            RideValue {
+                label: "Mech RPM";
+                value: root.rpm-text;
+                value-size: root.big-value;
             }
-            Row {
-                RideValue { colspan: 2; label: "State"; value: root.state-text; }
-                RideValue {
-                    label: "Failsafe";
-                    value: root.failsafe-text;
-                    value-color: root.failsafe-text == "Idle" ? #eaf9ff : #d94b4b;
-                }
+            RideValue {
+                label: "Command";
+                value: root.parking ? "PARK" : round(root.fraction * 100) + "%";
+                value-color: root.fraction > 0 ? #239e75 : root.fraction < 0 ? #d94b4b : #eaf9ff;
+                value-size: root.big-value;
+            }
+            RideValue { label: "Bus"; value: root.vbus-text; value-size: root.small-value; }
+            RideValue { label: "FET temp"; value: root.temp-text; value-size: root.small-value; }
+            RideValue {
+                property <color> level-color: root.fault-count == 0 ? FaultColors.ok
+                    : root.fault-worst < 0 ? FaultColors.warning
+                    : FaultColors.level-color(root.fault-worst);
+                label: "Faults ›";
+                value: root.fault-count;
+                value-size: root.small-value;
+                value-color: root.fault-count > 0 ? self.level-color : #eaf9ff;
+                tappable: true;
+                accent: root.fault-count > 0 ? self.level-color : #30485e;
+                tapped => { root.faults(); }
+            }
+            RideValue {
+                horizontal-stretch: 2;
+                label: "State";
+                value: root.state-text;
+                value-size: root.small-value;
+            }
+            RideValue {
+                label: "Failsafe";
+                value-size: root.small-value;
+                value: root.failsafe-text;
+                value-color: root.failsafe-text == "Idle" ? #eaf9ff : #d94b4b;
             }
         }
 
@@ -217,20 +287,25 @@ export component RidePage inherits Rectangle {
             text: root.status-text; color: #bb7d11; font-size: 13px; wrap: word-wrap;
         }
 
-        CapRow {
-            label: "Max drive";
-            value <=> root.max-cap;
-            changed-value => { root.input-changed(); }
-        }
-        CapRow {
-            label: "Max brake";
-            value <=> root.brake-cap;
-            changed-value => { root.input-changed(); }
+        FlexboxLayout {
+            alignment: stretch;
+            spacing-horizontal: 24px;
+            spacing-vertical: 0px;
+            CapRow {
+                label: "Max drive";
+                value <=> root.max-cap;
+                changed-value => { root.input-changed(); }
+            }
+            CapRow {
+                label: "Max brake";
+                value <=> root.brake-cap;
+                changed-value => { root.input-changed(); }
+            }
         }
 
         ThrottleStick {
             vertical-stretch: 1;
-            min-height: 240px;
+            min-height: root.short ? 120px : 200px;
             enabled: root.connected;
             inhibited: root.inhibited;
             input <=> root.input;
@@ -238,7 +313,9 @@ export component RidePage inherits Rectangle {
         }
 
         Rectangle {
-            height: 76px;
+            min-height: root.short ? 56px : 64px;
+            preferred-height: root.short ? 64px : 80px;
+            vertical-stretch: 0;
             border-radius: 14px;
             background: stop-ta.pressed ? #8f2020 : #c62828;
             Text { text: "STOP"; color: white; font-size: 30px; font-weight: 800; }

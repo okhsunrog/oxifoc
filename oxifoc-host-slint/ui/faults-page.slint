@@ -1,0 +1,194 @@
+// Active faults with refresh and clear, opened from the Ride faults card.
+// The same page serves every window size: rows of text and buttons are
+// FlexboxLayouts, so they reflow in a narrow window.
+import { ListView } from "std-widgets.slint";
+import { TouchButton } from "touch.slint";
+
+export struct FaultRow {
+    category: string,
+    severity: string,   // "Warning" / "GracefulStop" / "Kill"
+    details: string,
+    category-id: int,   // FaultCategory discriminant, for per-row clear
+    severity-level: int, // 0 = warning, 1 = graceful stop, 2 = kill
+}
+
+// Severity → color, shared by the Ride faults card and the faults page.
+export global FaultColors {
+    out property <color> ok: #239e75;
+    out property <color> warning: #e0a526;
+    out property <color> stopping: #d94b4b;
+    public pure function level-color(level: int) -> color {
+        return level <= 0 ? self.warning : self.stopping;
+    }
+}
+
+component FaultCard inherits Rectangle {
+    in property <FaultRow> fault;
+    in property <bool> can-clear;
+    callback clear();
+
+    property <color> level-color: FaultColors.level-color(root.fault.severity-level);
+    border-radius: 10px;
+    border-width: 2px;
+    border-color: root.level-color.transparentize(0.4);
+    background: #141e2e;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 6px;
+        FlexboxLayout {
+            alignment: stretch;
+            cross-axis-alignment: center;
+            spacing: 10px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                preferred-width: 200px;
+                min-width: 120px;
+                spacing: 2px;
+                Text {
+                    text: root.fault.severity-level >= 2 ? "KILL · motor disabled"
+                        : root.fault.severity-level == 1 ? "STOPPING · drive blocked"
+                        : "WARNING · riding allowed";
+                    color: root.level-color;
+                    font-size: 13px;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.fault.category;
+                    color: #eaf9ff;
+                    font-size: 18px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+            }
+            TouchButton {
+                horizontal-stretch: 0;
+                text: "Clear";
+                enabled: root.can-clear;
+                clicked => { root.clear(); }
+            }
+        }
+        if root.fault.details != "" : Text {
+            text: root.fault.details;
+            color: #9dc3da;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component FaultsPage inherits Rectangle {
+    in property <[FaultRow]> faults;
+    in property <int> total;
+    in property <bool> connected;
+    in property <string> status;
+    callback back();
+    callback refresh();
+    callback clear-all();
+    callback clear-category(int);
+
+    background: #0b1321;
+
+    // The Android back key/gesture and Escape return to Ride as well.
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Back || event.text == Key.Escape) {
+                root.back();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    VerticalLayout {
+        x: (root.width - self.width) / 2;
+        y: 0;
+        width: min(root.width, 760px);
+        height: root.height;
+        padding: 12px;
+        spacing: 10px;
+
+        FlexboxLayout {
+            alignment: stretch;
+            cross-axis-alignment: center;
+            spacing: 8px;
+            TouchButton {
+                horizontal-stretch: 0;
+                text: "‹ Back";
+                clicked => { root.back(); }
+            }
+            Text {
+                horizontal-stretch: 1;
+                preferred-width: 120px;
+                text: "Faults";
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                color: #eaf9ff;
+                font-size: 20px;
+                font-weight: 700;
+                overflow: elide;
+            }
+            TouchButton {
+                horizontal-stretch: 0;
+                text: "Refresh";
+                enabled: root.connected;
+                clicked => { root.refresh(); }
+            }
+        }
+
+        Text {
+            text: !root.connected ? "Not connected: the list may be out of date."
+                : root.total == 0 ? "No active faults."
+                : root.total > root.faults.length
+                    ? "\{root.total} active faults (showing \{root.faults.length})"
+                    : root.total == 1 ? "1 active fault" : "\{root.total} active faults";
+            color: !root.connected ? #e0a526 : root.total == 0 ? FaultColors.ok : #eaf9ff;
+            font-size: 16px;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        if root.status != "" : Text {
+            text: root.status;
+            color: #e0a526;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
+
+        ListView {
+            vertical-stretch: 1;
+            for f in root.faults : VerticalLayout {
+                padding-bottom: 8px;
+                FaultCard {
+                    fault: f;
+                    can-clear: root.connected;
+                    clear => { root.clear-category(f.category-id); }
+                }
+            }
+        }
+
+        Text {
+            text: "Clearing removes faults whose cause is gone. A fault that is still present comes back.";
+            color: #9dc3da;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            min-height: 56px;
+            border-radius: 12px;
+            property <bool> enabled: root.connected && root.total > 0;
+            background: !self.enabled ? #25344a : clear-ta.pressed ? #8f6a10 : #bb7d11;
+            Text {
+                text: "Clear all faults";
+                color: parent.enabled ? #0b1321 : #9dc3da;
+                font-size: 20px;
+                font-weight: 700;
+            }
+            clear-ta := TouchArea {
+                enabled: parent.enabled;
+                clicked => { root.clear-all(); }
+            }
+        }
+    }
+}

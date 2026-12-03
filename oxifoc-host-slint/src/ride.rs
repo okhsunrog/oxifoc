@@ -41,11 +41,10 @@ const DEADBAND: f32 = 0.05;
 /// Command quantum, so sub-pixel jitter is not a "change".
 const QUANTUM: f32 = 0.005;
 /// Forward electrical speed (rad/s) at or below which brake input engages the
-/// parking brake instead of a negative throttle. Speed arrives at 10 Hz: a
-/// free wheel braked from 2650 erad/s turned to -308 before the screen saw
-/// 60. The firmware takes Brake at speed as a controlled regen ramp, so an
-/// early switch is safe.
-const PARK_BRAKE_BELOW: f32 = 400.0;
+/// parking brake, which holds a standing board. Above it the brake is a
+/// negative throttle, proportional to the input; the firmware stops that at
+/// zero instead of driving backward.
+const PARK_BRAKE_BELOW: f32 = 60.0;
 /// Speed telemetry older than this is treated as unknown (→ parking brake).
 const VELOCITY_STALE: Duration = Duration::from_millis(500);
 
@@ -116,16 +115,26 @@ struct RideState {
     last_send_at: Option<Instant>,
     /// Stick must return to neutral before driving (after STOP / link loss).
     needs_neutral: bool,
+    /// A Stopped has been sent in this connection since the last refusal or
+    /// latch. The controller keeps drive ownership with the session that had
+    /// it (a reconnect is a new session) and latches its failsafe until a
+    /// safe mode: both answer drive commands with a rejection.
+    armed: bool,
+}
+
+/// A whole number without the "-0" a small negative value rounds to.
+fn whole(value: f32) -> String {
+    format!("{:.0}", value.round() + 0.0)
 }
 
 pub(super) fn apply_slow_telemetry(app: &App, velocity: &VelocitySlot, s: &SlowTelemetry) {
     let vel = s.velocity.value;
     velocity.set(vel.is_finite().then(|| (vel, Instant::now())));
-    app.set_ride_speed_text(SharedString::from(format!("{vel:.0}")));
+    app.set_ride_speed_text(SharedString::from(whole(vel)));
     let pole_pairs = app.get_pole_pairs();
     if pole_pairs > 0 {
         let rpm = vel / pole_pairs as f32 * 60.0 / std::f32::consts::TAU;
-        app.set_ride_rpm_text(SharedString::from(format!("{rpm:.0} rpm")));
+        app.set_ride_rpm_text(SharedString::from(whole(rpm)));
     } else {
         app.set_ride_rpm_text(SharedString::from("—"));
     }
@@ -143,6 +152,7 @@ fn send(
     rt: &SharedRuntime,
     weak: &slint::Weak<App>,
     generation: &Arc<AtomicU64>,
+    rejected: &Arc<AtomicBool>,
     mode: ControlMode,
 ) -> bool {
     let cmd_tx = rt.lock().unwrap().as_ref().map(|r| r.cmd_tx.clone());
@@ -162,8 +172,15 @@ fn send(
     let request = generation.fetch_add(1, Ordering::Relaxed) + 1;
     let weak = weak.clone();
     let generation = generation.clone();
+    let rejected = rejected.clone();
     thread::spawn(move || {
         let result = rx.blocking_recv();
+        if matches!(&result, Ok(Ok(status)) if !matches!(
+            status.outcome,
+            MotorCommandOutcome::Applied | MotorCommandOutcome::AlreadyApplied
+        )) {
+            rejected.store(true, Ordering::Relaxed);
+        }
         let _ = weak.upgrade_in_event_loop(move |app| {
             if generation.load(Ordering::Relaxed) != request {
                 return;
@@ -195,8 +212,10 @@ pub(super) fn bind(
         last_sent: None,
         last_send_at: None,
         needs_neutral: false,
+        armed: false,
     }));
     let generation = Arc::new(AtomicU64::new(0));
+    let rejected = Arc::new(AtomicBool::new(false));
 
     let tick: Rc<dyn Fn()> = {
         let state = state.clone();
@@ -204,6 +223,7 @@ pub(super) fn bind(
         let rt = runtime.clone();
         let connected = connected.clone();
         let generation = generation.clone();
+        let rejected = rejected.clone();
         let velocity = velocity.clone();
         Rc::new(move || {
             let Some(app) = weak.upgrade() else { return };
@@ -225,8 +245,13 @@ pub(super) fn bind(
                 velocity.set(None);
                 st.last_sent = None;
                 st.needs_neutral = true;
+                st.armed = false;
                 app.set_ride_inhibited(false);
                 return;
+            }
+            if rejected.swap(false, Ordering::Relaxed) || app.get_ride_failsafe_text() == "Latched"
+            {
+                st.armed = false;
             }
 
             let raw = if on_ride { app.get_ride_input() } else { 0.0 };
@@ -263,7 +288,15 @@ pub(super) fn bind(
             if !due && matches!(command, RideCommand::Throttle(f) if f != 0.0) {
                 return;
             }
-            if send(&rt, &weak, &generation, command.mode()) {
+            // Re-arm before driving: Stopped releases a stale session's
+            // ownership and clears a latched failsafe.
+            if !st.armed && matches!(command, RideCommand::Throttle(f) if f != 0.0) {
+                if !send(&rt, &weak, &generation, &rejected, ControlMode::Stopped) {
+                    return;
+                }
+                st.armed = true;
+            }
+            if send(&rt, &weak, &generation, &rejected, command.mode()) {
                 st.last_sent = Some(command);
                 st.last_send_at = Some(Instant::now());
             }
@@ -280,6 +313,7 @@ pub(super) fn bind(
         let weak = app.as_weak();
         let rt = runtime.clone();
         let generation = generation.clone();
+        let rejected = rejected.clone();
         app.on_ride_stop(move || {
             tracing::info!("Ride STOP");
             {
@@ -293,7 +327,9 @@ pub(super) fn bind(
                 app.set_ride_parking(false);
                 app.set_ride_inhibited(app.get_ride_input() != 0.0);
             }
-            send(&rt, &weak, &generation, ControlMode::Stopped);
+            if send(&rt, &weak, &generation, &rejected, ControlMode::Stopped) {
+                state.borrow_mut().armed = true;
+            }
         });
     }
 
@@ -304,7 +340,15 @@ pub(super) fn bind(
 
 #[cfg(test)]
 mod tests {
-    use super::{PARK_BRAKE_BELOW, RideCommand, select_command, stick_to_fraction};
+    use super::{PARK_BRAKE_BELOW, RideCommand, select_command, stick_to_fraction, whole};
+
+    #[test]
+    fn a_standing_wheel_reads_zero_not_minus_zero() {
+        assert_eq!(whole(-0.0), "0");
+        assert_eq!(whole(-0.3), "0");
+        assert_eq!(whole(-7.6), "-8");
+        assert_eq!(whole(5432.4), "5432");
+    }
 
     #[test]
     fn brake_near_standstill_parks_instead_of_reversing() {

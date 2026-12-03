@@ -10,6 +10,7 @@ mod generated {
 pub use generated::*;
 
 mod configuration;
+mod connecting;
 mod detection;
 mod faults;
 mod logging;
@@ -17,7 +18,7 @@ mod motor;
 mod motor_parameters;
 mod ride;
 
-use faults::apply_faults;
+use faults::{apply_faults, reset_faults};
 use logging::UiLogLayer;
 
 type SharedRuntime = Arc<std::sync::Mutex<Option<HostRuntime>>>;
@@ -174,12 +175,10 @@ pub fn main() {
     let app = App::new().unwrap();
     slint_kit::install(&app);
     app.set_desktop_transports(!cfg!(target_os = "android"));
+    // Android has no serial or USB transport: start on BLE. Which pages are
+    // offered depends on the window size only (`compact` in app.slint).
     #[cfg(target_os = "android")]
-    {
-        app.set_transport_mode(5);
-        // The phone is the skateboard remote: open on the Ride screen.
-        app.set_active_tab(ride::RIDE_TAB);
-    }
+    app.set_transport_mode(5);
     {
         use slint::ComponentHandle;
         let mut theme = app.global::<KitThemes>().get_dark();
@@ -264,6 +263,7 @@ pub fn main() {
     let connected_flag: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
     let motor_config_generation = Arc::new(AtomicU64::new(0));
     let ride_velocity = ride::VelocitySlot::default();
+    let connect_start = connecting::ConnectStart::default();
 
     #[cfg(feature = "desktop")]
     refresh_serial_ports(&app, &ports_list);
@@ -804,6 +804,7 @@ pub fn main() {
         let esl_connect = enrich_slot.clone();
         let config_generation = motor_config_generation.clone();
         let fhz = fast_hz.clone();
+        let connect_start = connect_start.clone();
 
         app.on_connect_device(move || {
             let app = weak.unwrap();
@@ -822,6 +823,7 @@ pub fn main() {
                     }
                     let port = &guard[idx as usize];
                     let baud = BAUD_RATES[app.get_baud_index().clamp(0, 5) as usize];
+                    app.set_connect_target(port.to_string().into());
                     HostConfig {
                         transport: Some(TransportType::Serial),
                         serial_path: Some(port.path.clone()),
@@ -842,6 +844,7 @@ pub fn main() {
                             return;
                         }
                     };
+                    app.set_connect_target(format!("{host}:{port}").into());
                     HostConfig {
                         transport: Some(TransportType::Tcp),
                         tcp_host: Some(host),
@@ -862,6 +865,7 @@ pub fn main() {
                             return;
                         }
                     };
+                    app.set_connect_target(format!("{host}:{port}").into());
                     HostConfig {
                         transport: Some(TransportType::Udp),
                         udp_host: Some(host),
@@ -874,6 +878,7 @@ pub fn main() {
                 #[cfg(feature = "desktop")]
                 4 => {
                     // USB
+                    app.set_connect_target("USB controller".into());
                     HostConfig {
                         transport: Some(TransportType::Usb),
                         stream_defmt: Some(true),
@@ -890,6 +895,7 @@ pub fn main() {
                         return;
                     }
                     let device = &guard[idx as usize];
+                    app.set_connect_target(device.to_string().into());
                     HostConfig {
                         transport: Some(TransportType::Ble),
                         ble_address: Some(device.id.clone()),
@@ -904,6 +910,8 @@ pub fn main() {
             let hz = ops::stream_rate_hz(app.get_stream_rate_index() as usize);
 
             app.set_error_text("".into());
+            app.set_connect_detail("".into());
+            reset_faults(&app);
 
             // Shut down any previous backend first (and drop it, releasing
             // the port) before the new transport claims the device —
@@ -931,8 +939,9 @@ pub fn main() {
             *frx_slot.lock().unwrap() = Some(fast_rx);
             *srx_slot.lock().unwrap() = Some(slow_rx);
 
-            // Propagate connected + fast_hz flags for rendering notifier
-            conn_flag.store(true, Ordering::Relaxed);
+            // Propagate connected + fast_hz flags for rendering notifier.
+            // Not connected until the runtime has verified the device.
+            conn_flag.store(connected.load(Ordering::Relaxed), Ordering::Relaxed);
             fhz.store(runtime_fast_hz.load(Ordering::Relaxed), Ordering::Relaxed);
 
             // Continuously propagate flags in background
@@ -1063,7 +1072,16 @@ pub fn main() {
                 });
             }
 
-            app.set_page("main".into());
+            if app.get_compact() {
+                // A compact window has no workspace header to show the link
+                // state: wait on the "connecting" page until the link is
+                // verified, then open Ride (see `connecting`).
+                connect_start.set(Some(std::time::Instant::now()));
+                app.set_connect_elapsed(0);
+                app.set_page("connecting".into());
+            } else {
+                app.set_page("main".into());
+            }
         });
     }
 
@@ -1106,6 +1124,7 @@ pub fn main() {
     let _motor_editor_timer = motor_parameters::bind(&app, &runtime, motor_config_generation);
     faults::bind(&app, &runtime);
     let _ride_timer = ride::bind(&app, &runtime, &connected_flag, &ride_velocity);
+    let _connect_timer = connecting::bind(&app, &connected_flag, &connect_start);
 
     app.run().unwrap();
 

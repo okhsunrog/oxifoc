@@ -1,6 +1,7 @@
 //! Faults UI integration.
 
 use super::{App, FaultRow, SharedRuntime};
+use oxifoc_core::foc::fault::FaultSeverity;
 use oxifoc_core::types::{FaultCategory, FaultClearTarget, FaultSnapshot};
 use oxifoc_host_lib::{HostRuntime, ops};
 use slint::ComponentHandle;
@@ -48,6 +49,15 @@ fn fault_category_from_id(id: i32) -> Option<FaultCategory> {
     })
 }
 
+/// Severity rank for the UI: 0 warning, 1 graceful stop, 2 kill.
+fn severity_level(severity: FaultSeverity) -> i32 {
+    match severity {
+        FaultSeverity::Warning => 0,
+        FaultSeverity::GracefulStop => 1,
+        FaultSeverity::Kill => 2,
+    }
+}
+
 /// Render a device fault snapshot into Slint rows + the active total.
 fn faults_to_rows(resp: &FaultSnapshot) -> (Vec<FaultRow>, i32) {
     let rows = resp
@@ -58,6 +68,7 @@ fn faults_to_rows(resp: &FaultSnapshot) -> (Vec<FaultRow>, i32) {
             severity: SharedString::from(format!("{:?}", f.severity)),
             details: SharedString::from(ops::fault::detail_text(&f.detail)),
             category_id: fault_category_id(f.category),
+            severity_level: severity_level(f.severity),
         })
         .collect();
     (rows, i32::from(resp.total))
@@ -66,8 +77,20 @@ fn faults_to_rows(resp: &FaultSnapshot) -> (Vec<FaultRow>, i32) {
 /// Push a fault snapshot into the UI model (call from the event loop).
 pub(super) fn apply_faults(app: &App, resp: &FaultSnapshot) {
     let (rows, total) = faults_to_rows(resp);
+    // Worst listed severity; -1 when nothing is listed.
+    let worst = rows.iter().map(|r| r.severity_level).max().unwrap_or(-1);
     app.set_faults(ModelRc::new(VecModel::from(rows)));
     app.set_fault_total(total);
+    app.set_fault_worst(worst);
+}
+
+/// Forget the previous session's faults (call from the event loop).
+pub(super) fn reset_faults(app: &App) {
+    app.set_faults(ModelRc::new(VecModel::<FaultRow>::default()));
+    app.set_fault_total(0);
+    app.set_fault_worst(-1);
+    app.set_fault_status(SharedString::new());
+    app.set_ride_fault_count(0);
 }
 
 /// Issue a fault query/clear off-thread (no runtime mutex held during the
@@ -81,9 +104,21 @@ fn send_fault_request(
         let guard = rt.lock().unwrap();
         match guard.as_ref() {
             Some(r) => r.cmd_tx.clone(),
-            None => return,
+            None => {
+                if let Some(app) = weak.upgrade() {
+                    app.set_fault_status(SharedString::from("Not connected"));
+                }
+                return;
+            }
         }
     };
+    if let Some(app) = weak.upgrade() {
+        app.set_fault_status(SharedString::from(if clear.is_some() {
+            "Clearing…"
+        } else {
+            "Refreshing…"
+        }));
+    }
     let weak = weak.clone();
     thread::spawn(move || {
         let result = match clear {
@@ -92,15 +127,28 @@ fn send_fault_request(
         };
         match result {
             Ok(snapshot) => {
-                let _ = weak.upgrade_in_event_loop(move |app| apply_faults(&app, &snapshot));
+                let status = if clear.is_some() && snapshot.total > 0 {
+                    "Some faults are still active: their cause is still present."
+                } else {
+                    ""
+                };
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    apply_faults(&app, &snapshot);
+                    app.set_fault_status(SharedString::from(status));
+                });
             }
             Err(error) => {
                 tracing::warn!("Fault operation failed: {error:#}");
+                let status = SharedString::from(format!("Fault request failed: {error:#}"));
                 // A conflict means nothing was cleared; refresh so the UI
                 // shows the concurrent fault that protected the operation.
-                if let Ok(snapshot) = ops::fault::query(&cmd_tx) {
-                    let _ = weak.upgrade_in_event_loop(move |app| apply_faults(&app, &snapshot));
-                }
+                let snapshot = ops::fault::query(&cmd_tx).ok();
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    if let Some(snapshot) = snapshot {
+                        apply_faults(&app, &snapshot);
+                    }
+                    app.set_fault_status(status);
+                });
             }
         }
     });

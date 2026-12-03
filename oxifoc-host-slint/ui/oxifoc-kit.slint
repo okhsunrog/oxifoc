@@ -5,9 +5,14 @@ import { IconDisplay } from "@lucide";
 export component OxiButton inherits KitButton {
     in property <bool> primary;
     in property <bool> enabled: true;
+    // Thumb-sized (at least 48px tall), for compact windows.
+    in property <bool> touch;
     callback clicked();
     intent: root.primary ? ButtonIntent.primary : ButtonIntent.secondary;
-    control-size: ControlSize.medium;
+    control-size: root.touch ? ControlSize.comfortable : ControlSize.medium;
+    padding-block: root.touch
+        ? max(root.recipe.padding-block, (48px - root.text-size * 1.4) / 2)
+        : root.recipe.padding-block;
     disabled: !root.enabled;
     activated => { root.clicked(); }
 }

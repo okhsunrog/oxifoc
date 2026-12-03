@@ -1,0 +1,65 @@
+// Link setup state: shown between Connect and the first verified handshake
+// when the connection was started from a compact window.
+import { Spinner } from "std-widgets.slint";
+import { TouchButton } from "touch.slint";
+
+export component ConnectingPage inherits Rectangle {
+    in property <string> target;
+    in property <int> elapsed;
+    in property <int> timeout;
+    in property <string> detail;
+    callback cancel();
+
+    background: #0b1321;
+
+    VerticalLayout {
+        x: (root.width - self.width) / 2;
+        y: 0;
+        width: min(root.width, 640px);
+        height: root.height;
+        padding: 24px;
+        spacing: 16px;
+        alignment: center;
+
+        HorizontalLayout {
+            alignment: center;
+            Spinner { indeterminate: true; width: 56px; height: 56px; }
+        }
+        Text {
+            text: "Connecting to";
+            color: #9dc3da;
+            font-size: 16px;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: root.target != "" ? root.target : "controller";
+            color: #eaf9ff;
+            font-size: 22px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "Waiting for the controller to answer · \{root.elapsed} s of \{root.timeout} s";
+            color: #9dc3da;
+            font-size: 14px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if root.detail != "" : Text {
+            text: root.detail;
+            color: #e0a526;
+            font-size: 13px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: center;
+            TouchButton {
+                text: "Cancel";
+                min-width: 160px;
+                clicked => { root.cancel(); }
+            }
+        }
+    }
+}

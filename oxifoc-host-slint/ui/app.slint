@@ -4,19 +4,15 @@ import { VerticalBox, HorizontalBox, Button, ComboBox, Slider, CheckBox, SpinBox
          StandardListView, LineEdit, GroupBox, ScrollView, GridBox, ListView, Palette } from "std-widgets.slint";
 import { PlotWidget } from "plot.slint";
 import { RidePage } from "ride.slint";
+import { ConnectingPage } from "connecting.slint";
+import { FaultsPage, FaultRow } from "faults-page.slint";
+export { FaultRow }
 import { OxiButton, OxiField, OxiNumberField, OxiIcon } from "oxifoc-kit.slint";
 import { IconSet } from "@lucide";
 
 export struct LogMessage {
     text: string,
     level: int, // 0=trace, 1=debug, 2=info, 3=warn, 4=error
-}
-
-export struct FaultRow {
-    category: string,
-    severity: string,   // "Warning" / "GracefulStop" / "Kill"
-    details: string,
-    category-id: int,   // FaultCategory discriminant, for per-row clear
 }
 
 component TelemetryValue inherits Rectangle {
@@ -55,6 +51,27 @@ export component App inherits Window {
     in-out property <string> page: "connect";
 
     in property <bool> desktop-transports: true;
+
+    // One adaptive UI, chosen by the window size alone. The workspace tabs
+    // (active-tab 0–4) need a wide window; a window that is too narrow or too
+    // short for them is "compact" and offers only
+    // Connection → Connecting → Ride (5) ↔ Faults (6).
+    out property <bool> compact: root.width < 840px || root.height < 480px;
+    function leave-workspace-if-compact() {
+        if (root.compact && root.page == "main" && root.active-tab < 5) {
+            root.active-tab = 5;
+        }
+    }
+    changed compact => { root.leave-workspace-if-compact(); }
+    changed page => { root.leave-workspace-if-compact(); }
+    changed active-tab => { root.leave-workspace-if-compact(); }
+
+    // "connecting" page: a Connect from a compact window waits there until
+    // the link is verified.
+    in property <string> connect-target: "";
+    in property <int> connect-elapsed: 0;
+    in property <int> connect-timeout: 20;
+    in property <string> connect-detail: "";
     icon: @image-url("../../oxifoc-ui/assets/oxifoc-icon.png");
 
     // ── Connection properties ──
@@ -294,6 +311,8 @@ export component App inherits Window {
     // ── Faults ──
     in property <[FaultRow]> faults;
     in property <int> fault-total: 0;
+    in property <int> fault-worst: -1;  // -1 none/unknown, 0 warning, 1 stop, 2 kill
+    in property <string> fault-status: "";
     callback faults-refresh();          // re-query the device
     callback clear-faults();            // clear all
     callback clear-fault-category(int); // clear one category by discriminant
@@ -338,7 +357,7 @@ export component App inherits Window {
     callback motor-start();
     callback motor-stop();
 
-    // ── Ride screen (active-tab 5) ──
+    // ── Ride screen (active-tab 5) and its faults page (active-tab 6) ──
     in-out property <float> ride-input: 0;       // raw stick position, -1..1
     in-out property <float> ride-max-cap: 0.3;   // drive fraction cap
     in-out property <float> ride-brake-cap: 0.5; // brake fraction cap
@@ -366,9 +385,13 @@ export component App inherits Window {
     // ═══════════════════════════════════════════
     connect-page := Rectangle {
         visible: root.page == "connect";
-        width: min(parent.width - 32px, 740px);
-        height: min(parent.height - 32px,
-            root.transport-mode == 0 || root.transport-mode == 5 ? 560px : 350px);
+        property <bool> lists: root.transport-mode == 0 || root.transport-mode == 5;
+        property <length> margin: root.compact ? 8px : 16px;
+        width: min(parent.width - 2 * self.margin, 740px);
+        // A compact window gives the form (and its device list) all the
+        // height there is; a wide one shows a centered card.
+        height: root.compact ? parent.height - 2 * self.margin
+            : min(parent.height - 2 * self.margin, self.lists ? 560px : 350px);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         background: root.panel-color;
@@ -377,16 +400,18 @@ export component App inherits Window {
         border-radius: 12px;
 
         VerticalLayout {
-            padding: 24px;
+            padding: root.compact ? 16px : 24px;
             spacing: 12px;
-            alignment: start;
+            alignment: root.compact ? stretch : start;
 
             HorizontalLayout { spacing: 12px;
             Image {source: @image-url("../../oxifoc-ui/assets/oxifoc-icon.svg"); width: 36px; height: 36px;}
             Text {
                 text: "Connect a controller";
-                font-size: 22px;
+                font-size: root.compact ? 20px : 22px;
                 font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
             }
             OxiIcon { icon: root.transport-mode == 5 ? IconSet.Bluetooth : root.transport-mode == 2 || root.transport-mode == 3 ? IconSet.Network : IconSet.Cable; }
             }
@@ -394,35 +419,41 @@ export component App inherits Window {
                 text: "Choose a transport and select the controller.";
                 font-size: 12px;
                 color: root.muted-text;
+                wrap: word-wrap;
             }
 
             // ── Transport selector ──
-            HorizontalLayout {
+            FlexboxLayout {
                 spacing: 8px;
                 alignment: center;
 
                 if root.desktop-transports: OxiButton {
                     text: "Serial";
+                    touch: root.compact;
                     primary: root.transport-mode == 0;
                     clicked => { root.transport-mode = 0; }
                 }
                 OxiButton {
                     text: "TCP";
+                    touch: root.compact;
                     primary: root.transport-mode == 2;
                     clicked => { root.transport-mode = 2; }
                 }
                 OxiButton {
                     text: "UDP";
+                    touch: root.compact;
                     primary: root.transport-mode == 3;
                     clicked => { root.transport-mode = 3; }
                 }
                 if root.desktop-transports: OxiButton {
                     text: "USB";
+                    touch: root.compact;
                     primary: root.transport-mode == 4;
                     clicked => { root.transport-mode = 4; }
                 }
                 OxiButton {
                     text: "BLE";
+                    touch: root.compact;
                     primary: root.transport-mode == 5;
                     clicked => { root.transport-mode = 5; }
                 }
@@ -437,11 +468,13 @@ export component App inherits Window {
 
             // ── Serial config ──
             if root.transport-mode == 0 : VerticalLayout {
+                vertical-stretch: 1;
                 spacing: 8px;
 
-                HorizontalLayout {
+                FlexboxLayout {
                     spacing: 8px;
                     alignment: start;
+                    cross-axis-alignment: center;
 
                     Text {
                         text: "Serial Ports";
@@ -456,12 +489,13 @@ export component App inherits Window {
                     }
                     OxiButton {
                         text: "Refresh";
+                        touch: root.compact;
                         clicked => { root.refresh-serial-ports(); }
                     }
                 }
 
                 Rectangle {
-                    min-height: 160px;
+                    min-height: root.compact ? 96px : 160px;
                     vertical-stretch: 1;
                     StandardListView {
                         width: parent.width;
@@ -503,19 +537,25 @@ export component App inherits Window {
                     font-weight: 600;
                 }
 
-                HorizontalLayout {
+                FlexboxLayout {
                     spacing: 8px;
                     alignment: start;
 
-                    Text { text: "Host:"; vertical-alignment: center; }
-                    OxiField {
-                        accessible-name: "Controller host"; text <=> root.tcp-host;
-                        width: 200px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Host:"; vertical-alignment: center; }
+                        OxiField {
+                            accessible-name: "Controller host"; text <=> root.tcp-host;
+                            preferred-width: 200px; min-width: 120px;
+                        }
                     }
-                    Text { text: "Port:"; vertical-alignment: center; }
-                    OxiField {
-                        accessible-name: "TCP port"; text <=> root.tcp-port;
-                        width: 80px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Port:"; vertical-alignment: center; }
+                        OxiField {
+                            accessible-name: "TCP port"; text <=> root.tcp-port;
+                            preferred-width: 80px; min-width: 64px;
+                        }
                     }
                 }
             }
@@ -530,19 +570,25 @@ export component App inherits Window {
                     font-weight: 600;
                 }
 
-                HorizontalLayout {
+                FlexboxLayout {
                     spacing: 8px;
                     alignment: start;
 
-                    Text { text: "Host:"; vertical-alignment: center; }
-                    OxiField {
-                        accessible-name: "Controller host"; text <=> root.udp-host;
-                        width: 200px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Host:"; vertical-alignment: center; }
+                        OxiField {
+                            accessible-name: "Controller host"; text <=> root.udp-host;
+                            preferred-width: 200px; min-width: 120px;
+                        }
                     }
-                    Text { text: "Port:"; vertical-alignment: center; }
-                    OxiField {
-                        accessible-name: "UDP port"; text <=> root.udp-port;
-                        width: 80px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Port:"; vertical-alignment: center; }
+                        OxiField {
+                            accessible-name: "UDP port"; text <=> root.udp-port;
+                            preferred-width: 80px; min-width: 64px;
+                        }
                     }
                 }
             }
@@ -580,11 +626,13 @@ export component App inherits Window {
 
             // ── BLE config ──
             if root.transport-mode == 5 : VerticalLayout {
+                vertical-stretch: 1;
                 spacing: 8px;
 
-                HorizontalLayout {
+                FlexboxLayout {
                     spacing: 8px;
                     alignment: start;
+                    cross-axis-alignment: center;
 
                     Text {
                         text: "BLE Devices";
@@ -594,13 +642,14 @@ export component App inherits Window {
                     }
                     OxiButton {
                         text: root.ble-scanning ? "Scanning..." : "Scan";
+                        touch: root.compact;
                         enabled: !root.ble-scanning;
                         clicked => { root.scan-ble(); }
                     }
                 }
 
                 Rectangle {
-                    min-height: 200px;
+                    min-height: root.compact ? 96px : 200px;
                     vertical-stretch: 1;
                     StandardListView {
                         width: parent.width;
@@ -615,6 +664,7 @@ export component App inherits Window {
                         width: parent.width - 32px;
                         horizontal-alignment: center;
                         color: root.muted-text;
+                        wrap: word-wrap;
                     }
                 }
             }
@@ -625,6 +675,7 @@ export component App inherits Window {
 
                 OxiButton {
                     text: "Connect";
+                    touch: root.compact;
                     primary: true;
                     enabled: root.transport-mode == 0 ? root.selected-serial >= 0
                            : root.transport-mode == 2 ? (root.tcp-host != "" && root.tcp-port != "")
@@ -635,6 +686,9 @@ export component App inherits Window {
                     clicked => { root.connect-device(); }
                 }
             }
+
+            // In a compact window the forms without a list stay at the top.
+            if root.compact && !connect-page.lists : Rectangle { vertical-stretch: 1; }
         } // end connection form
     }
 
@@ -642,7 +696,7 @@ export component App inherits Window {
     //  Main Page
     // ═══════════════════════════════════════════
     main-page := FocusScope {
-        visible: root.page == "main" && root.active-tab != 5;
+        visible: root.page == "main" && root.active-tab < 5 && !root.compact;
         capture-key-pressed(event) => {
             if (event.text == Key.Escape && root.return-layout >= 1) {
                 root.restore-chart-layout();
@@ -1413,7 +1467,10 @@ export component App inherits Window {
         } // end main page layout
     } // end main-page
 
-    if root.page == "main" && root.active-tab == 5 : RidePage {
+    // Ride and Faults are the same components at every window size. In a
+    // compact window Ride also stands in for the workspace tabs until
+    // `leave-workspace-if-compact` has moved `active-tab`.
+    if root.page == "main" && (root.active-tab == 5 || (root.compact && root.active-tab < 5)) : RidePage {
         width: parent.width;
         height: parent.height;
         connected: root.is-connected;
@@ -1423,6 +1480,8 @@ export component App inherits Window {
         vbus-text: root.vbus-text;
         temp-text: root.temp-text;
         fault-count: root.ride-fault-count;
+        fault-worst: root.fault-worst;
+        tools-available: !root.compact;
         failsafe-text: root.ride-failsafe-text;
         state-text: root.motor-state-text;
         status-text: root.ride-status;
@@ -1435,7 +1494,34 @@ export component App inherits Window {
         input-changed => { root.ride-input-changed(); }
         stop => { root.ride-stop(); }
         tools => { root.active-tab = 0; }
+        faults => {
+            root.active-tab = 6;
+            root.faults-refresh();
+        }
         disconnect => { root.disconnect-device(); }
+    }
+
+    if root.page == "main" && root.active-tab == 6 : FaultsPage {
+        width: parent.width;
+        height: parent.height;
+        faults: root.faults;
+        total: root.fault-total;
+        connected: root.is-connected;
+        status: root.fault-status;
+        back => { root.active-tab = 5; }
+        refresh => { root.faults-refresh(); }
+        clear-all => { root.clear-faults(); }
+        clear-category(id) => { root.clear-fault-category(id); }
+    }
+
+    if root.page == "connecting" : ConnectingPage {
+        width: parent.width;
+        height: parent.height;
+        target: root.connect-target;
+        elapsed: root.connect-elapsed;
+        timeout: root.connect-timeout;
+        detail: root.connect-detail;
+        cancel => { root.disconnect-device(); }
     }
     } // end safe-area
 }

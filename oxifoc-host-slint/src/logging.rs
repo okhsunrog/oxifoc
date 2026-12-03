@@ -72,6 +72,11 @@ pub(super) fn bind(app: &App, log_rx: crossbeam_channel::Receiver<(String, i32)>
                 let text = SharedString::from(&text);
                 let _ = weak.upgrade_in_event_loop(move |app| {
                     let model = app.get_log_messages();
+                    // Surface link problems on the "connecting" page.
+                    if level >= 3 && app.get_page() == "connecting" {
+                        let detail = text.split_once("] ").map_or(text.as_str(), |(_, m)| m);
+                        app.set_connect_detail(SharedString::from(detail));
+                    }
                     let vec_model = model
                         .as_any()
                         .downcast_ref::<VecModel<LogMessage>>()
