@@ -1094,6 +1094,9 @@ pub fn main() {
         let srx_slot = slow_rx_slot.clone();
         let conn_flag = connected_flag.clone();
         app.on_disconnect_device(move || {
+            if conn_flag.load(Ordering::Relaxed) {
+                ride::stop_before_disconnect(&rt);
+            }
             stop.store(true, Ordering::Relaxed);
             conn_flag.store(false, Ordering::Relaxed);
             *frx_slot.lock().unwrap() = None;

@@ -122,6 +122,39 @@ struct RideState {
     armed: bool,
 }
 
+/// How long a deliberate disconnect waits for the controller to confirm the
+/// stop before the link is closed anyway.
+const DISCONNECT_STOP_WAIT: Duration = Duration::from_millis(400);
+
+/// Stop the motor before a deliberate disconnect. Closing the link while the
+/// controller is in a drive mode (a neutral throttle is one) is a lost link to
+/// it: its deadman brakes, latches the failsafe and raises CommTimeout, which
+/// the next connection then has to clear.
+pub(super) fn stop_before_disconnect(rt: &SharedRuntime) {
+    let Some(cmd_tx) = rt.lock().unwrap().as_ref().map(|r| r.cmd_tx.clone()) else {
+        return;
+    };
+    let (tx, mut rx) = motor_channel();
+    if cmd_tx
+        .send(HostCommand::MotorAck(ControlMode::Stopped, tx))
+        .is_err()
+    {
+        return;
+    }
+    let deadline = Instant::now() + DISCONNECT_STOP_WAIT;
+    while Instant::now() < deadline {
+        match rx.try_recv() {
+            Ok(reply) => {
+                tracing::info!("Stop before disconnect: {reply:?}");
+                return;
+            }
+            Err(_) if rx.is_terminated() => return,
+            Err(_) => thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    tracing::warn!("No stop confirmation within {DISCONNECT_STOP_WAIT:?}; disconnecting");
+}
+
 /// A whole number without the "-0" a small negative value rounds to.
 fn whole(value: f32) -> String {
     format!("{:.0}", value.round() + 0.0)
