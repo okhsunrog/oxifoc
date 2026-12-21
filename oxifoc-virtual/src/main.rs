@@ -31,8 +31,10 @@ use ergot::net_stack::NetStackHandle;
 use oxifoc_core::runtime::raw_stream::{self, ErgotRawSink};
 use oxifoc_core::storage::{CONFIG_LOADED, MotorParamsConfig, RuntimeConfig};
 use oxifoc_core::timer::Timer;
+use oxifoc_core::units::erad;
 use oxifoc_core::units::{amps, ohms};
 use oxifoc_core::virtual_motor::MotorParams;
+use oxifoc_core::virtual_motor::mechanics::{Cogging, ShaftLoad};
 use tracing_subscriber::EnvFilter;
 
 // Platform state globals
@@ -91,6 +93,18 @@ struct Args {
     /// Load torque in N·m (opposes rotation, creates steady-state speed)
     #[arg(long, default_value_t = 0.0)]
     load: f32,
+    /// Dry friction torque (N·m) on the running simulated shaft
+    #[arg(long, default_value_t = 0.0)]
+    coulomb: f32,
+    /// Signed peak cogging torque (N·m), disabled by default
+    #[arg(long, default_value_t = 0.0)]
+    cogging: f32,
+    /// Electrical angle of peak torque (degrees)
+    #[arg(long, default_value_t = 137.0)]
+    cogging_phase: f32,
+    /// Periods per electrical revolution
+    #[arg(long, default_value_t = 2)]
+    cogging_order: u16,
     /// Also serve a simulated bridge pairing service (TCP only), for GUI and
     /// CLI tests without hardware. The simulated device's code is printed here.
     #[arg(long)]
@@ -134,6 +148,17 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let args = Args::parse();
+    let load = ShaftLoad {
+        drag: args.load,
+        quadratic: 0.0,
+        coulomb: args.coulomb,
+        cogging: Some(Cogging {
+            amplitude: args.cogging,
+            phase: erad(args.cogging_phase.to_radians()),
+            order: args.cogging_order,
+        }),
+    };
+    load.validate().map_err(anyhow::Error::msg)?;
     SIMULATE_PAIRING.store(args.simulate_pairing, std::sync::atomic::Ordering::Relaxed);
     NO_CONTROLLER.store(args.no_controller, std::sync::atomic::Ordering::Relaxed);
     tracing::info!(
@@ -182,7 +207,7 @@ async fn main() -> anyhow::Result<()> {
         args.foc_freq,
         args.batch,
         args.vbus,
-        args.load,
+        load,
         motor_params,
         sim::board(args.max_current),
         loaded_config,

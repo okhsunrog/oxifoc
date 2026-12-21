@@ -1,0 +1,11 @@
+# 27.284 mechanical rpm is about 20 electrical rad/s with seven pole pairs.
+motor=flipsky
+source=hall
+mode=rpm
+set=27.284
+secs=6
+summary_from=2
+decim=1
+cogging=0.0174
+cogging_phase=137
+cogging_order=2

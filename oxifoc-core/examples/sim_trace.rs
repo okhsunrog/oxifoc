@@ -1,5 +1,5 @@
 //! Closed-loop trace of the firmware control stack against VirtualMotor,
-//! written as CSV for plotting (`scripts/simplot.py`). The rig (f405 boot
+//! written as CSV or Parquet (.parquet) for plotting (`scripts/simplot.py`). The rig (f405 boot
 //! configuration, hall edge timing, matched actuation delay) lives in
 //! `common/mod.rs`.
 //!
@@ -31,7 +31,7 @@
 //!   positive pulls toward negative speed), `j=` rotor inertia (kg·m²,
 //!   mechanical; a rider on a 5065 board reflects ~0.024)
 //! - `coulomb=` dry friction torque (N·m), `cogging=` amplitude (N·m)
-//!   of the second electrical harmonic, `cogging_phase=` angle (degrees)
+//!   of electrical harmonic `cogging_order=` (default 2), `cogging_phase=` angle (degrees)
 //!   at which it accelerates the rotor in the positive direction
 //! - `delay=` actuation delay in PWM periods (plant and driver, default 0.5)
 //! - `substeps=` plant sub-steps per period (default 8)
@@ -41,16 +41,34 @@
 //! - `step=T:V[,T:V…]` setpoint changes, `loadstep=T:NM[,…]` load changes,
 //!   `slopestep=T:NM[,…]` slope changes, `coast=T[,…]` switch to Coast
 //!   (the next `step=` re-engages)
+//! - `mass=` kg per motor, `radius=` wheel radius in m, `gear=` motor
+//!   turns per wheel turn (default 1), `grade=` uphill percent, `crr=`
+//!   rolling coefficient, `cda=` drag area per motor in m². Road loads
+//!   add to `j`, `coulomb` and signed `slope` (including `slopestep`).
+//! - `scenario=path` — one key=value per line, # comments, explicit CLI
+//!   values override the file. Paths are relative to the working directory.
+//! - `summary_from=` — report 200-ms travel speed P05/P95 and peak true
+//!   |Iq| after this many seconds, independently of CSV decimation.
 //! - `secs=` duration, `decim=` write every Nth step, `out=` CSV path
 
 #[allow(dead_code)] // shared across the sim examples; each uses a subset
 mod common;
+#[path = "common/trace.rs"]
+mod trace;
+use trace::Trace;
+#[path = "common/metrics.rs"]
+mod metrics;
+use metrics::Metrics;
+#[path = "common/road.rs"]
+mod road;
+use road::Road;
 
-use std::collections::HashMap;
+use oxifoc_core::virtual_motor::mechanics::{Cogging, ShaftLoad};
+use std::collections::BTreeMap;
 use std::env;
+use std::error::Error;
 use std::f32::consts::{FRAC_PI_2, TAU};
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::fs::{File, read_to_string};
 
 use oxifoc_core::foc::phase::{PhaseProvider, PhaseSource};
 use oxifoc_core::foc::position::PositionLoopConfig;
@@ -59,8 +77,8 @@ use oxifoc_core::foc::{angle_difference, wrap_angle};
 use oxifoc_core::motor::ControlMode;
 use oxifoc_core::storage::{CurrentLimitsConfig, HallCalibrationConfig, MotorParamsConfig};
 
-use common::{DT, FOC_HZ, Rig, RigConfig};
-use oxifoc_core::units::{amps, erad, erad_per_s, erad_per_s2};
+use common::{FOC_HZ, Rig, RigConfig};
+use oxifoc_core::units::{amps, erad, erad_per_s, erad_per_s2, per_second};
 
 #[derive(Default, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -71,25 +89,89 @@ struct SimConfig {
     velocity: Option<VelocityLoopConfig>,
 }
 
-fn arg<T: std::str::FromStr>(args: &HashMap<String, String>, key: &str, default: T) -> T {
-    args.get(key)
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
-}
+/// Parse before creating the output file. A typo must not turn a disturbance
+/// off or silently drop an event from an otherwise plausible trace.
+struct Args(BTreeMap<String, String>);
 
-/// `T:V,T:V…` → [(step index, value)]; a bare `T` gets value 0.
-fn events(args: &HashMap<String, String>, key: &str) -> Vec<(u64, f32)> {
-    args.get(key).map_or_else(Vec::new, |s| {
-        s.split(',')
-            .filter_map(|e| {
-                let (t, v) = e.split_once(':').unwrap_or((e, "0"));
-                Some((
-                    (t.parse::<f32>().ok()? * FOC_HZ as f32) as u64,
-                    v.parse().ok()?,
-                ))
-            })
-            .collect()
-    })
+impl Args {
+    fn parse(items: impl IntoIterator<Item = String>) -> Result<Self, String> {
+        let mut values = BTreeMap::new();
+        for item in items {
+            let (key, value) = item
+                .split_once('=')
+                .ok_or_else(|| format!("expected key=value, got {item}"))?;
+            if value.is_empty() || values.insert(key.to_owned(), value.to_owned()).is_some() {
+                return Err(format!("empty or repeated argument {key}"));
+            }
+        }
+        Ok(Self(values))
+    }
+
+    fn take<T: std::str::FromStr>(&mut self, key: &str, default: T) -> Result<T, String> {
+        match self.0.remove(key) {
+            None => Ok(default),
+            Some(v) => v.parse().map_err(|_| format!("invalid {key}={v}")),
+        }
+    }
+
+    fn number(&mut self, key: &str, default: f32) -> Result<f32, String> {
+        let value = self.take(key, default)?;
+        if !value.is_finite() {
+            return Err(format!("non-finite {key}"));
+        }
+        Ok(value)
+    }
+
+    fn nonnegative(&mut self, key: &str, default: f32) -> Result<f32, String> {
+        let value = self.number(key, default)?;
+        if value < 0.0 {
+            return Err(format!("{key} must be nonnegative"));
+        }
+        Ok(value)
+    }
+
+    fn choice(&mut self, key: &str, choices: &[&str]) -> Result<String, String> {
+        let value = self.take(key, choices[0].to_owned())?;
+        if !choices.contains(&value.as_str()) {
+            return Err(format!("{key}={value}: expected one of {choices:?}"));
+        }
+        Ok(value)
+    }
+
+    fn events(&mut self, key: &str, steps: u64) -> Result<Vec<(u64, f32)>, String> {
+        let Some(text) = self.0.remove(key) else {
+            return Ok(Vec::new());
+        };
+        let mut events = Vec::new();
+        for item in text.split(',') {
+            let invalid = || format!("invalid {key} event {item}");
+            let (time, value) = if key == "coast" {
+                (item, "0")
+            } else {
+                item.split_once(':').ok_or_else(invalid)?
+            };
+            let t = time.parse::<f32>().map_err(|_| invalid())?;
+            let v = value.parse::<f32>().map_err(|_| invalid())?;
+            let tick = (t * FOC_HZ as f32) as u64;
+            if !t.is_finite()
+                || !v.is_finite()
+                || !(1..=steps).contains(&tick)
+                || (key == "loadstep" && v < 0.0)
+                || events.iter().any(|&(s, _)| s == tick)
+            {
+                return Err(invalid());
+            }
+            events.push((tick, v));
+        }
+        Ok(events)
+    }
+
+    fn finish(self) -> Result<(), String> {
+        if let Some(key) = self.0.keys().next() {
+            return Err(format!("unknown argument {key}"));
+        }
+        Ok(())
+    }
 }
 
 /// `pos0`: the driver's position at the start (the `pos` targets' origin).
@@ -120,40 +202,82 @@ fn mode_for(rig: &Rig, mode: &str, set: f32, pos0: f32) -> ControlMode {
     }
 }
 
-fn main() -> std::io::Result<()> {
-    let args: HashMap<String, String> = env::args()
-        .skip(1)
-        .filter_map(|a| a.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())))
-        .collect();
-    let source: String = arg(&args, "source", "hall".to_owned());
-    let mode: String = arg(&args, "mode", "iq".to_owned());
-    let set: f32 = arg(&args, "set", 5.0);
-    let secs: f32 = arg(&args, "secs", 3.0);
-    let switch_s: f32 = arg(&args, "switch", 1.0);
-    let decim: u64 = arg(&args, "decim", 4).max(1);
-    let out_path: String = arg(&args, "out", "trace.csv".to_owned());
-    let config: SimConfig = match args.get("config") {
+fn main() -> Result<(), Box<dyn Error>> {
+    let mut args = Args::parse(env::args().skip(1))?;
+    if let Some(path) = args.0.remove("scenario") {
+        let text = read_to_string(path)?;
+        let mut file = Args::parse(
+            text.lines()
+                .map(|line| line.split('#').next().unwrap().trim())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+        )?;
+        file.0.extend(args.0);
+        args = file;
+    }
+    let settings = serde_json::to_string(&args.0)?;
+    let source = args.choice("source", &["hall", "observer", "cold"])?;
+    let mode = args.choice("mode", &["iq", "rpm", "pos", "lock", "anchor"])?;
+    let motor = args.choice("motor", &["flipsky", "zd2808"])?;
+    let secs = args.number("secs", 3.0)?;
+    let steps = (secs * FOC_HZ as f32) as u64;
+    let decim = args.take("decim", 4_u64)?;
+    let switch_s = args.number("switch", 1.0)?;
+    let delay = args.number("delay", 0.5)?;
+    let substeps = args.take("substeps", 8_u32)?;
+    if steps == 0
+        || steps == u64::MAX
+        || decim == 0
+        || substeps == 0
+        || !(0.0..=3.0).contains(&delay)
+        || switch_s <= 0.0
+    {
+        return Err("require positive duration, switch, decim and substeps, delay in 0..=3".into());
+    }
+    let set = args.number("set", 5.0)?;
+    let out_path = args.take("out", "trace.csv".to_owned())?;
+    let config: SimConfig = match args.0.remove("config") {
         Some(path) => serde_json::from_reader(File::open(path)?)?,
         None => SimConfig::default(),
     };
-    let cogging: f32 = arg(&args, "cogging", 0.0);
-    let cogging_phase = arg(&args, "cogging_phase", 137.0_f32).to_radians();
-    let coulomb: f32 = arg(&args, "coulomb", 0.0);
-
+    if config.motor_params.as_ref().is_some_and(|m| !m.is_valid()) {
+        return Err("invalid motor configuration".into());
+    }
+    let road = Road::parse(&mut args)?.unwrap_or_default();
+    let mut inertia = args.nonnegative("j", 0.0)?;
+    if road.inertia > 0.0 {
+        if inertia == 0.0 {
+            inertia = common::preset(&motor).0.j;
+        }
+        inertia += road.inertia;
+        if !inertia.is_finite() {
+            return Err("inertia overflow".into());
+        }
+    }
+    let load = ShaftLoad {
+        quadratic: road.aero,
+        drag: args.nonnegative("load", 0.0)?,
+        coulomb: args.nonnegative("coulomb", 0.0)? + road.rolling,
+        cogging: Some(Cogging {
+            amplitude: args.number("cogging", 0.0)?,
+            order: args.take("cogging_order", 2)?,
+            phase: erad(args.number("cogging_phase", 137.0)?.to_radians()),
+        }),
+    };
     let mut rig = Rig::new(&RigConfig {
-        motor: arg(&args, "motor", "flipsky".to_owned()),
-        visc: arg(&args, "visc", 0.0),
-        substeps: arg(&args, "substeps", 8),
-        delay: arg(&args, "delay", 0.5),
-        tracker: arg(&args, "tracker", 100.0),
-        j: arg(&args, "j", 0.0),
-        start_angle: arg(&args, "angle", 0.0_f32).to_radians(),
+        motor,
+        visc: args.nonnegative("visc", 0.0)?,
+        substeps,
+        delay,
+        tracker: args.nonnegative("tracker", 100.0)?,
+        j: inertia,
+        start_angle: args.number("angle", 0.0_f32)?.to_radians(),
         motor_params: config.motor_params,
         hall_calibration: config.hall_calibration,
         current_limits: config.current_limits,
     });
-    rig.load = arg(&args, "load", 0.0);
-    rig.torque_disturbance = arg(&args, "slope", 0.0);
+    rig.motor.set_load(load)?;
+    rig.torque_disturbance = road.gravity + args.number("slope", 0.0)?;
     if source == "cold" {
         rig.set_source(PhaseSource::Observer);
     }
@@ -162,47 +286,51 @@ fn main() -> std::io::Result<()> {
         .filter(VelocityLoopConfig::is_sane)
         .unwrap_or_default();
     rig.driver.set_velocity_config(VelocityLoopConfig {
-        kp: arg(&args, "vkp", vel_default.kp),
-        ki: arg(&args, "vki", vel_default.ki),
+        kp: args.nonnegative("vkp", vel_default.kp)?,
+        ki: args.nonnegative("vki", vel_default.ki)?,
         // `--accel 0` turns the reference ramp off.
-        accel_limit: Some(arg(
-            &args,
+        accel_limit: Some(args.nonnegative(
             "accel",
             vel_default.accel_limit.map_or(0.0, |limit| limit.value),
-        ))
+        )?)
         .filter(|&accel| accel > 0.0)
         .map(erad_per_s2),
-        accel_ff: arg(&args, "ff", vel_default.accel_ff),
+        accel_ff: args.nonnegative("ff", vel_default.accel_ff)?,
     });
     let pos_default = PositionLoopConfig::default();
     rig.driver.set_position_config(PositionLoopConfig {
-        kp: arg(&args, "pkp", pos_default.kp),
+        kp: per_second(args.nonnegative("pkp", pos_default.kp.value)?),
         ..pos_default
     });
     // One standing step: latches the driver's position frame (and the
     // angle a lock captures), and the rotor's true position in that frame.
-    let first = rig.step();
+    let first = rig.step()?;
     let pos0 = rig.driver.position().as_angle().value;
     let mut pos_true = pos0 + angle_difference(first.sample.angle.value, pos0);
     let mut prev_angle = first.sample.angle.value;
     let initial = mode_for(&rig, &mode, set, pos0);
     rig.driver.set_mode(initial);
 
-    let setpoints = events(&args, "step");
-    let loads = events(&args, "loadstep");
-    let slopes = events(&args, "slopestep");
-    let coasts = events(&args, "coast");
+    let setpoints = args.events("step", steps)?;
+    let loads = args.events("loadstep", steps)?;
+    let slopes = args.events("slopestep", steps)?;
+    let coasts = args.events("coast", steps)?;
     let switch_step = (switch_s * FOC_HZ as f32) as u64;
-    let anchor_db: f32 = arg(&args, "db", 1.2);
-    let anchor_kp: f32 = arg(&args, "akp", 5.0);
-    let anchor_kd: f32 = arg(&args, "akd", 0.0);
+    let anchor_db: f32 = args.nonnegative("db", 1.2)?;
+    let anchor_kp: f32 = args.nonnegative("akp", 5.0)?;
+    let anchor_kd: f32 = args.nonnegative("akd", 0.0)?;
 
-    let mut w = BufWriter::new(File::create(&out_path)?);
-    writeln!(
-        w,
-        "t,theta,frame_err,obs_raw_err,w_true,w_est,w_obs,id_meas,iq_meas,id_true,iq_true,vd,vq,torque,starting,trusted,iq_target,pos_true,pos_est,pos_target,hall_raw"
-    )?;
-    let steps = (secs * FOC_HZ as f32) as u64;
+    let mut summary = if args.0.contains_key("summary_from") {
+        let start = (args.nonnegative("summary_from", 0.0)? * FOC_HZ as f32) as u64;
+        if steps.saturating_sub(start) < u64::from(FOC_HZ) / 5 {
+            return Err("summary_from must leave at least 200 ms of samples".into());
+        }
+        Some((start, Metrics::default()))
+    } else {
+        None
+    };
+    args.finish()?;
+    let mut w = Trace::create(&out_path, settings)?;
     for step in 1..=steps {
         if source == "observer" && step == switch_step {
             rig.set_source(PhaseSource::Observer);
@@ -212,10 +340,10 @@ fn main() -> std::io::Result<()> {
             rig.driver.set_mode(m);
         }
         if let Some(&(_, v)) = loads.iter().find(|(s, _)| *s == step) {
-            rig.load = v;
+            rig.motor.set_drag(v)?;
         }
         if let Some(&(_, v)) = slopes.iter().find(|(s, _)| *s == step) {
-            rig.torque_disturbance = v;
+            rig.torque_disturbance = road.gravity + v;
         }
         if coasts.iter().any(|(s, _)| *s == step) {
             rig.driver.set_mode(ControlMode::Coast);
@@ -241,28 +369,17 @@ fn main() -> std::io::Result<()> {
                 rig.driver.set_mode(want);
             }
         }
-        let rec = if coulomb != 0.0 || cogging != 0.0 {
-            let sample = rig.out;
-            let periodic_drive = cogging * (2.0 * (sample.angle.value - cogging_phase)).cos();
-            let omega_m = sample.omega_e.value / f32::from(rig.params.pole_pairs);
-            let load = rig.load * (omega_m / 2.0).tanh() + rig.torque_disturbance - periodic_drive;
-            // Outside the near-zero band use Coulomb friction. Inside it
-            // limit the opposing load to what can stop the rotor in one
-            // sample, based on the last sampled electromagnetic torque.
-            let stopping_torque = rig.params.j * omega_m / DT;
-            let friction = oxifoc_core::foc::clamp_f32(
-                sample.torque - load + stopping_torque,
-                -coulomb,
-                coulomb,
-            );
-            rig.step_with_load(load + friction)
-        } else {
-            rig.step()
-        };
-        pos_true += angle_difference(rec.sample.angle.value, prev_angle);
+        let rec = rig.step()?;
+        let delta = angle_difference(rec.sample.angle.value, prev_angle);
+        if let Some((start, metrics)) = &mut summary
+            && step > *start
+        {
+            metrics.push(delta, rec.true_dq().1);
+        }
+        pos_true += delta;
         prev_angle = rec.sample.angle.value;
         if step % decim == 0 {
-            let t = step as f32 * DT;
+            let t = step as f64 / f64::from(FOC_HZ);
             let (id_true, iq_true) = rec.true_dq();
             let obs = rig.driver.phase().observer();
             let obs_raw_err = obs.phase_raw().map_or(f32::NAN, |p| {
@@ -284,26 +401,53 @@ fn main() -> std::io::Result<()> {
                 _ => f32::NAN,
             };
             let pos_est = rig.driver.position().as_angle().value;
-            writeln!(
-                w,
-                "{t:.6?},{:.5?},{:.5?},{obs_raw_err:.5?},{:.2?},{:.2?},{:.2?},{:.4?},{:.4?},{id_true:.4?},{iq_true:.4?},{:.4?},{:.4?},{:.5?},{:?},{:?},{iq_target:.3?},{pos_true:.4?},{pos_est:.4?},{pos_target:.4?},{:?}",
-                wrap_angle(rec.sample.angle.value),
-                rec.frame_err(),
-                rec.sample.omega_e,
-                rec.telem.velocity.value,
-                obs.velocity().unwrap_or(erad_per_s(f32::NAN)),
-                rec.telem.id.value,
-                rec.telem.iq.value,
-                rec.telem.vd.value,
-                rec.telem.vq.value,
-                rec.sample.torque,
-                u8::from(rig.driver.phase().is_starting()),
-                u8::from(rig.driver.phase().angle_trustworthy()),
-                rec.sample.hall_state,
-            )?;
+            w.push([
+                t,
+                f64::from(wrap_angle(rec.sample.angle.value)),
+                f64::from(rec.frame_err()),
+                f64::from(obs_raw_err),
+                f64::from(rec.sample.omega_e.value),
+                f64::from(rec.telem.velocity.value),
+                f64::from(obs.velocity().map_or(f32::NAN, |w| w.value)),
+                f64::from(rec.telem.id.value),
+                f64::from(rec.telem.iq.value),
+                f64::from(id_true),
+                f64::from(iq_true),
+                f64::from(rec.telem.vd.value),
+                f64::from(rec.telem.vq.value),
+                f64::from(rec.sample.torque),
+                f64::from(u8::from(rig.driver.phase().is_starting())),
+                f64::from(u8::from(rig.driver.phase().angle_trustworthy())),
+                f64::from(iq_target),
+                f64::from(pos_true),
+                f64::from(pos_est),
+                f64::from(pos_target),
+                f64::from(rec.sample.hall_state),
+            ])?;
         }
     }
-    w.flush()?;
+    w.finish()?;
+    if let Some((_, metrics)) = summary {
+        eprintln!("{}", metrics.summary()?);
+    }
     eprintln!("wrote {out_path}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn invalid_input_never_falls_back_to_an_ideal_motor() {
+        for value in ["oops", "NaN", "inf"] {
+            let mut args = Args::parse([format!("cogging={value}")]).unwrap();
+            assert!(args.number("cogging", 0.0).is_err());
+        }
+        assert!(Args::parse(["coging=1".into()]).unwrap().finish().is_err());
+        assert!(Args::parse(["load=1".into(), "load=2".into()]).is_err());
+        for value in ["1:2,bad", "0:1", "1:2,1:3", "1:-1", "2:0", "1:NaN"] {
+            let mut args = Args::parse([format!("loadstep={value}")]).unwrap();
+            assert!(args.events("loadstep", u64::from(FOC_HZ)).is_err());
+        }
+    }
 }

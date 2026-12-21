@@ -31,8 +31,10 @@
 //! quantity in uom, and nothing outside the plant consumes it.
 
 pub mod io;
+pub mod mechanics;
 
 use core::ops::Div;
+use mechanics::ShaftLoad;
 
 use crate::foc::clamp_f32;
 use crate::foc::constants::FRAC_1_SQRT_3;
@@ -40,7 +42,7 @@ use crate::foc::transforms::inverse_clarke;
 use crate::units::{
     AngleRepr, ConstZero, ElectricCurrent, ElectricPotential, ElectricalAngle,
     ElectricalAngularVelocity, ElectricalResistance, Fraction, Inductance, Linear, MagneticFlux,
-    Ratio, Sign, Time, erad, erad_per_s, henries, ohms, webers,
+    Ratio, Sign, Time, erad, henries, ohms, webers,
 };
 
 /// Saturation coefficient: the relative inductance change per ampere.
@@ -258,6 +260,7 @@ pub struct VirtualMotorOutput {
 /// `adc_noise`) and sub-stepped integration (`substeps`).
 pub struct VirtualMotor {
     params: MotorParams,
+    load: ShaftLoad,
     // Integrator state
     id: ElectricCurrent,
     iq: ElectricCurrent,
@@ -307,6 +310,7 @@ impl VirtualMotor {
     pub fn new(params: MotorParams) -> Self {
         Self {
             params,
+            load: ShaftLoad::default(),
             id: ElectricCurrent::ZERO,
             iq: ElectricCurrent::ZERO,
             i_fd: ElectricCurrent::ZERO,
@@ -413,16 +417,6 @@ impl VirtualMotor {
         self.cos_phi = libm::cosf(self.phi.radians());
     }
 
-    /// Mechanical dynamics over `dt`, in plain SI:
-    /// `J·dωm/dt = Te − TL − B·ωm` →  `dωe/dt = p·(Te − TL − B·ωm)/J`, with
-    /// `ωm = ωe/pp` so `B·ωm = (friction_b/pp)·ωe`.
-    fn accelerate(&mut self, torque: f32, load_torque: f32, dt: Time) {
-        let p = self.params;
-        let pp = f32::from(p.pole_pairs);
-        let friction_torque = (p.friction_b / pp) * self.omega_e.value;
-        self.omega_e += erad_per_s(dt.value * pp / p.j * (torque - load_torque - friction_torque));
-    }
-
     /// Open-circuit back-EMF: e = ωe × λ × [−sin(φ), cos(φ)]
     fn back_emf(&self) -> (ElectricPotential, ElectricPotential) {
         let e = self.omega_e * self.params.lambda;
@@ -431,8 +425,7 @@ impl VirtualMotor {
 
     /// Run one simulation step with all FETs off (high-impedance).
     ///
-    /// No current flows.  The only torque is the external load plus
-    /// viscous friction.  The motor decelerates purely mechanically.
+    /// No current flows.  Only shaft loads and friction act.
     pub fn step_coast(&mut self, load_torque: f32, dt: Time) -> VirtualMotorOutput {
         // Gates off: nothing is commanded this cycle, the pipeline moves on.
         let _ = self.actuation(ElectricPotential::ZERO, ElectricPotential::ZERO);
@@ -454,7 +447,7 @@ impl VirtualMotor {
         }
 
         for _ in 0..n {
-            // Mechanical dynamics: only friction + external load
+            // Mechanical dynamics: only shaft loads and friction
             self.accelerate(0.0, load_torque, dt_sub);
             self.advance_angle(dt_sub);
         }
@@ -494,7 +487,7 @@ impl VirtualMotor {
     /// # Arguments
     /// * `v_alpha`      – α-axis voltage applied to the motor
     /// * `v_beta`       – β-axis voltage applied to the motor
-    /// * `load_torque`  – externally applied load torque (N·m, positive = braking)
+    /// * `load_torque`  – externally applied load torque (N·m, positive pulls toward negative speed)
     /// * `dt`           – integration time step; use the FOC loop period
     pub fn step(
         &mut self,

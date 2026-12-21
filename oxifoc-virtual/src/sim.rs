@@ -25,9 +25,10 @@ use oxifoc_core::runtime::streaming::publish_cycle_telemetry;
 use oxifoc_core::state::{MotorControlState, run_foc_cycle};
 use oxifoc_core::storage::RuntimeConfig;
 use oxifoc_core::units::{
-    AngleRepr, ElectricCurrent, Electrical, Linear, amps, erad_per_s, quantity, seconds, volts,
+    AngleRepr, ElectricCurrent, Linear, amps, erad_per_s, quantity, seconds, volts,
 };
 use oxifoc_core::virtual_motor::io::VirtualPwm;
+use oxifoc_core::virtual_motor::mechanics::ShaftLoad;
 use oxifoc_core::virtual_motor::{MotorParams, VirtualMotor, VirtualMotorOutput};
 use tracing::info;
 
@@ -117,7 +118,7 @@ pub async fn foc_loop(
     foc_freq: u32,
     batch: usize,
     vbus: f32,
-    load_torque: f32,
+    load: ShaftLoad,
     params: MotorParams,
     board: BoardConfig,
     config: RuntimeConfig,
@@ -126,6 +127,7 @@ pub async fn foc_loop(
 ) {
     let dt = seconds(1.0 / foc_freq as f32);
     let mut motor = VirtualMotor::new(params);
+    motor.set_load(load).expect("validated shaft load");
     let mut out = motor.step(volts(0.0), volts(0.0), 0.0, dt);
     let mut hall = HallSensor::new(1_000_000);
     hall.update(out.hall_state, 0);
@@ -233,12 +235,9 @@ pub async fn foc_loop(
             };
             publish_cycle_telemetry(state_mutex, adc, Some(hall), telem, seq);
             previous_angle = sample.angle.radians();
-            // Load opposes motion, including after a direction reversal.
-            let omega_m = sample.omega_e.to_mechanical(params.pole_pairs);
-            let load = load_torque * (omega_m.value / 2.0).tanh();
             out = driver
                 .pwm()
-                .advance(&mut motor, telem.v_alpha, telem.v_beta, load, dt);
+                .advance(&mut motor, telem.v_alpha, telem.v_beta, 0.0, dt);
         }
     }
 }

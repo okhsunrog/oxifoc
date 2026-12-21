@@ -154,8 +154,6 @@ pub struct Rig {
     pub motor: VirtualMotor,
     pub out: VirtualMotorOutput,
     pub driver: Driver,
-    /// Coulomb load magnitude (N·m), opposes motion.
-    pub load: f32,
     /// Signed extra load torque (N·m, positive = braking) — disturbance
     /// injection.
     pub torque_disturbance: f32,
@@ -226,7 +224,6 @@ impl Rig {
             motor,
             out,
             driver,
-            load: 0.0,
             torque_disturbance: 0.0,
             mech_angle: 0.0,
             last_hall: out.hall_state,
@@ -254,13 +251,7 @@ impl Rig {
     }
 
     /// Advance one FOC period.
-    pub fn step(&mut self) -> StepRecord {
-        let omega_m = self.out.omega_e.value / f32::from(self.params.pole_pairs);
-        self.step_with_load(self.load * (omega_m / 2.0).tanh() + self.torque_disturbance)
-    }
-
-    /// Advance one FOC period with an externally calculated load torque (N·m).
-    pub fn step_with_load(&mut self, load: f32) -> StepRecord {
+    pub fn step(&mut self) -> std::io::Result<StepRecord> {
         self.step += 1;
         let now = self.step * TICKS;
         if self.out.hall_state != self.last_hall {
@@ -291,21 +282,23 @@ impl Rig {
         }
         let sample = self.out;
         self.driver.current_sensor_mut().0 = (sample.ia.value, sample.ib.value, sample.ic.value);
-        let telem = self.driver.step(now).unwrap_or_default();
+        let telem = self.driver.step(now).map_err(|error| {
+            std::io::Error::other(format!("FOC step {} ({now} us): {error:?}", self.step))
+        })?;
         self.prev_angle = sample.angle.value;
         let omega_m = sample.omega_e.value / f32::from(self.params.pole_pairs);
         self.out = self.driver.pwm().advance(
             &mut self.motor,
             telem.v_alpha,
             telem.v_beta,
-            load,
+            self.torque_disturbance,
             seconds(DT),
         );
         if let Some(geometry) = &self.hall_geometry {
             self.out.hall_state = measured_hall_state(geometry, self.out.angle.value);
         }
         self.mech_angle += f64::from(omega_m * DT);
-        StepRecord { sample, telem }
+        Ok(StepRecord { sample, telem })
     }
 }
 

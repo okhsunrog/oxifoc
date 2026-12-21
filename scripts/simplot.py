@@ -1,9 +1,13 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["numpy>=1.26", "matplotlib>=3.8"]
+# dependencies = [
+#     "numpy>=1.26",
+#     "matplotlib>=3.8",
+#     "pyarrow>=26.0.1",
+# ]
 # ///
-"""simplot — plot a `sim_trace` CSV (closed-loop FocDriver vs VirtualMotor).
+"""simplot — plot a `sim_trace` CSV or Parquet (closed-loop FocDriver vs VirtualMotor).
 
 Panels (pick with --panels, default "speed,frame,dq,v,flags"):
   speed  plant ω vs the driver's and the observer's estimates
@@ -88,7 +92,16 @@ def main() -> None:
     ap.add_argument("--title", default=None)
     a = ap.parse_args()
 
-    d = np.genfromtxt(a.csv, delimiter=",", names=True)
+    if a.csv.endswith(".parquet"):
+        import pyarrow.parquet as pq
+
+        table = pq.read_table(a.csv)
+        d = np.rec.fromarrays(
+            [table[name].to_numpy() for name in table.column_names],
+            names=table.column_names,
+        )
+    else:
+        d = np.genfromtxt(a.csv, delimiter=",", names=True)
     t = d["t"]
     m = np.ones_like(t, dtype=bool)
     if a.t0 is not None:

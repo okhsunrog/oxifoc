@@ -4836,6 +4836,7 @@ dependencies = [
  "heapless 0.9.3",
  "libm",
  "log",
+ "parquet",
  "postcard",
  "postcard-schema",
  "rand_core 0.9.5",

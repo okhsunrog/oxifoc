@@ -118,7 +118,7 @@ fn main() -> std::io::Result<()> {
             id_target: amps(0.0),
         });
         for _ in 0..FOC_HZ {
-            rig.step();
+            rig.step()?;
         }
         if source == "observer" {
             rig.set_source(PhaseSource::Observer);
@@ -129,7 +129,7 @@ fn main() -> std::io::Result<()> {
                 .set_mode(ControlMode::VelocityControl { target_vel: w0 });
         }
         for _ in 0..FOC_HZ / 2 {
-            rig.step();
+            rig.step()?;
         }
 
         // Excitation: settle 0.2 s or 3 periods, then measure over whole
@@ -156,7 +156,7 @@ fn main() -> std::io::Result<()> {
                 }),
                 _ => rig.torque_disturbance = torque_amp * s,
             }
-            let rec = rig.step();
+            let rec = rig.step()?;
             if t >= settle {
                 let tm = t - settle;
                 let (_, iq_true) = rec.true_dq();

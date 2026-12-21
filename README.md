@@ -66,6 +66,36 @@ connection, for example over USB:
 `just cli-bridge pairing open --role host --name laptop`, then confirm the
 number on both sides. See [BLE pairing](docs/notes/ble-pairing.md).
 
+## Simulate a shaft load
+
+Run a repeatable 20 kHz simulation on the host without a board. Compare the
+same [low-speed scenario](oxifoc-core/examples/scenarios/low-speed.sim)
+with and without the fitted torque ripple.
+
+```sh
+for amplitude in 0 0.0174; do
+    cargo run --locked -p oxifoc-core --features virtual-motor,std,storage \
+        --example sim_trace -- scenario=oxifoc-core/examples/scenarios/low-speed.sim \
+        cogging="$amplitude" out="speed-$amplitude.parquet"
+done
+uv run scripts/simplot.py speed-0.0174.parquet --panels speed,dq --out speed.png
+```
+
+CLI values override the file. Use `out=trace.csv` for text. Parquet uses
+Zstd and stores the supplied arguments and FOC frequency in the footer.
+Keep any external calibration JSON alongside the trace. The simulator
+reports electrical speed over overlapping 200 ms windows after
+`summary_from` seconds, before output decimation. The RPM target is mechanical.
+
+The [hill scenario](oxifoc-core/examples/scenarios/hill.sim) assumes a rigid
+drivetrain and a fixed bus voltage. Positive grade pulls toward negative
+speed. Mass and aerodynamic drag area are per motor. See the
+[argument list](oxifoc-core/examples/sim_trace.rs) for units and load steps.
+
+For live TCP or UDP tests, `oxifoc-virtual` accepts `--load`, `--coulomb`,
+`--cogging`, `--cogging-phase` and `--cogging-order`. These loads apply
+to the running motor. Detection uses a separate unloaded simulation.
+
 ## Develop
 
 Install the shared formatting hook once per clone with `just install-hooks`.

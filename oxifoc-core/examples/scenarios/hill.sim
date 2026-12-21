@@ -1,0 +1,12 @@
+# Illustrative single-motor board. Start uphill, then coast.
+motor=flipsky
+mode=iq
+set=12
+secs=5
+mass=80
+radius=0.0415
+gear=2.4
+grade=1
+crr=0.01
+cda=0.5
+coast=3
