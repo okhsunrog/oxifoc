@@ -137,10 +137,7 @@ pub async fn foc_loop(
     }
     let phase = PhaseManager::with_hall(hall);
     let controller = FocController::<SvpwmModulator>::from_runtime_config(&config, volts(vbus));
-    let pwm = VirtualPwm {
-        duties: [0; 3],
-        enabled: false,
-    };
+    let pwm = VirtualPwm::default();
     let mut driver = FocDriver::new(controller, pwm, Currents::new(&config), phase, dt);
     driver.set_actuation_delay(params.actuation_delay);
     let mut model = oxifoc_core::motor::foc_driver::PreparedMotorModel::from_config(
@@ -239,11 +236,9 @@ pub async fn foc_loop(
             // Load opposes motion, including after a direction reversal.
             let omega_m = sample.omega_e.to_mechanical(params.pole_pairs);
             let load = load_torque * (omega_m.value / 2.0).tanh();
-            out = if driver.pwm().enabled {
-                motor.step(telem.v_alpha, telem.v_beta, load, dt)
-            } else {
-                motor.step_coast(load, dt)
-            };
+            out = driver
+                .pwm()
+                .advance(&mut motor, telem.v_alpha, telem.v_beta, load, dt);
         }
     }
 }

@@ -213,10 +213,7 @@ impl Rig {
         phase.set_phase_tracker(per_second(cfg.tracker), 1.2);
         let foc =
             FocController::<SvpwmModulator, LibmSinCos>::from_runtime_config(&config, volts(vbus));
-        let pwm = Pwm {
-            duties: [0; 3],
-            enabled: false,
-        };
+        let pwm = Pwm::default();
         let mut driver = FocDriver::new(foc, pwm, Currents((0.0, 0.0, 0.0)), phase, seconds(DT));
         let limits = cfg.current_limits.as_ref().map_or_else(
             || CurrentLimits::from_max_current(amps(i_max)),
@@ -297,12 +294,13 @@ impl Rig {
         let telem = self.driver.step(now).unwrap_or_default();
         self.prev_angle = sample.angle.value;
         let omega_m = sample.omega_e.value / f32::from(self.params.pole_pairs);
-        self.out = if self.driver.pwm().enabled {
-            self.motor
-                .step(telem.v_alpha, telem.v_beta, load, seconds(DT))
-        } else {
-            self.motor.step_coast(load, seconds(DT))
-        };
+        self.out = self.driver.pwm().advance(
+            &mut self.motor,
+            telem.v_alpha,
+            telem.v_beta,
+            load,
+            seconds(DT),
+        );
         if let Some(geometry) = &self.hall_geometry {
             self.out.hall_state = measured_hall_state(geometry, self.out.angle.value);
         }
